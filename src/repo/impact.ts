@@ -14,6 +14,7 @@ import { modelTestScriptUniverse, type ScriptUniverse } from "./script-universe.
 import { compiledProjects, type CompiledProject } from "./compiled-projects.js";
 import { isPlaywrightSpec, nextAppRoute, routeMatches, visitedRoutes } from "./route-visits.js";
 import { exportLevelReach } from "./export-reach.js";
+import { namesAnyKey, readDispatchRegistry, specifierCandidates, usesWholeRegistry, type DispatchRegistry } from "./dispatch-registry.js";
 import { LOCKFILE } from "./lockfiles.js";
 import { runnerSetupFiles } from "./runner-setup-files.js";
 
@@ -323,6 +324,10 @@ export class ImpactAnalyzer {
   private bindings: DependencyGraphResult["bindings"];
   private runtimeForward = new Map<string, string[]>();
   private exportReach = new Map<string, Set<string>>();
+  /** Declared dispatch registries (dispatch-registry.ts), read once per analysis, and the walks they need. */
+  private dispatchRegistries: DispatchRegistry[] | undefined;
+  private allForward: Map<string, string[]> | undefined;
+  private outsideRegistryClosures = new Map<string, { files: Set<string>; touches: boolean }>();
   private unresolved: readonly UnresolvedDependency[] = [];
   /** Why each changed file the reference resolver could not narrow is unresolvable, for fallbackDetails. */
   private referenceBlockers = new Map<string, string[]>();
@@ -616,6 +621,125 @@ export class ImpactAnalyzer {
     return kept;
   }
 
+  /** Runtime edges of the whole graph: every kind but assets, and type imports only where tests may be type-checked. */
+  private forwardEdges(graph: DependencyGraph): Map<string, string[]> {
+    if (!this.allForward) {
+      const forward = new Map<string, string[]>();
+      for (const edge of graph.edges) {
+        if (edge.kind === "asset" || (edge.kind === "type-import" && this.runtimeTestSelection)) continue;
+        const targets = forward.get(edge.from);
+        if (targets) { if (!targets.includes(edge.to)) targets.push(edge.to); } else forward.set(edge.from, [edge.to]);
+      }
+      this.allForward = forward;
+    }
+    return this.allForward;
+  }
+
+  /** Files `start` loads without going through `registry`, and whether it loads `registry` at all. */
+  private closureOutside(graph: DependencyGraph, start: string, registry: string): { files: Set<string>; touches: boolean } {
+    const key = `${registry}\0${start}`;
+    let closure = this.outsideRegistryClosures.get(key);
+    if (!closure) {
+      const forward = this.forwardEdges(graph);
+      const files = new Set<string>();
+      let touches = false;
+      const stack = [start];
+      while (stack.length) {
+        const file = stack.pop()!;
+        if (file === registry) { touches = true; continue; }
+        if (files.has(file)) continue;
+        files.add(file);
+        for (const target of forward.get(file) ?? []) stack.push(target);
+      }
+      closure = { files, touches };
+      this.outsideRegistryClosures.set(key, closure);
+    }
+    return closure;
+  }
+
+  private declaredRegistries(graph: DependencyGraph, profile: RepositoryProfile): DispatchRegistry[] {
+    if (!this.dispatchRegistries) {
+      const declared = profile.diffciConfig?.dispatchRegistries ?? [];
+      const read = this.readRepositoryFile;
+      const forward = this.forwardEdges(graph);
+      this.dispatchRegistries = declared.map(({ module, export: exportName }) => {
+        if (!read) return { module, exportName, error: "repository contents are unavailable" };
+        const targets = new Set(forward.get(module) ?? []);
+        return readDispatchRegistry(module, exportName, read, (specifier) => specifierCandidates(module, specifier).find((candidate) => targets.has(candidate)));
+      });
+    }
+    return this.dispatchRegistries;
+  }
+
+  /**
+   * Drops tests that reach a changed handler only through a declared dispatch registry and never name one
+   * of its operations (dispatch-registry.ts, 2026-11-29).
+   *
+   * A test stays selected when it reaches `path` without passing through the registry, when its own code
+   * (everything it loads outside the registry) names one of the changed entry's operations as a string,
+   * or when that code enumerates, spreads, iterates or computes an index into the registry. Nothing is
+   * narrowed when the registry itself changed, when its shape or the entry's names cannot be read, or when
+   * the registry reaches `path` through a module it does not spread. As in exportLevelTests, one dropped
+   * test is kept when none remains, so an error thrown while `path` loads still fails a selected test.
+   */
+  private registryLevelTests(path: string, tests: ReadonlySet<string>, graph: DependencyGraph, profile: RepositoryProfile, evidence: ImpactEvidence[]): ReadonlySet<string> {
+    const read = this.readRepositoryFile;
+    if (!read || !profile.diffciConfig?.dispatchRegistries?.length) return tests;
+    let current = tests;
+    for (const registry of this.declaredRegistries(graph, profile)) {
+      if (path === registry.module) continue;
+      if (!registry.entries) {
+        // Evidence, not a fallback: the declaration only narrows, so without it the import-level selection stands.
+        const note = `Dispatch registry ${registry.module} was not narrowed: ${registry.error ?? "its shape is not understood"}`;
+        if (!evidence.some((item) => item.message === note)) evidence.push(makeEvidence("DEPENDENCY", registry.module, note));
+        continue;
+      }
+      const owning = registry.entries.filter((entry) => this.closureOutside(graph, entry.module, registry.module).files.has(path));
+      if (!owning.length) continue;
+      const unread = owning.find((entry) => entry.keys === undefined);
+      if (unread) {
+        evidence.push(makeEvidence("DEPENDENCY", path, `${path} is in ${unread.module}, whose operation names in ${registry.module} could not be read statically; every test that loads the registry stays selected`));
+        continue;
+      }
+      const entryModules = new Set(registry.entries.map((entry) => entry.module));
+      const viaOther = (this.forwardEdges(graph).get(registry.module) ?? []).some((target) => !entryModules.has(target)
+        && this.closureOutside(graph, target, registry.module).files.has(path));
+      if (viaOther) continue;
+      const keys = [...new Set(owning.flatMap((entry) => entry.keys ?? []))];
+      if (!keys.length) continue;
+      const kept = new Set<string>();
+      const dropped: string[] = [];
+      // Tests share most of their code, so each file is searched once per changed path.
+      const usesFile = new Map<string, boolean>();
+      const fileUses = (file: string): boolean => {
+        let uses = usesFile.get(file);
+        if (uses === undefined) {
+          const content = read(file);
+          // Unreadable code could name anything.
+          uses = content === undefined || namesAnyKey(content, keys)
+            || ((this.forwardEdges(graph).get(file) ?? []).includes(registry.module) && usesWholeRegistry(content, registry.exportName));
+          usesFile.set(file, uses);
+        }
+        return uses;
+      };
+      for (const test of current) {
+        if (!this.isTestFile(test) || this.isTypeTest(test)) { kept.add(test); continue; }
+        const closure = this.closureOutside(graph, test, registry.module);
+        if (!closure.touches || closure.files.has(path)) { kept.add(test); continue; }
+        let uses = false;
+        for (const file of closure.files) if (fileUses(file)) { uses = true; break; }
+        if (uses) kept.add(test); else dropped.push(test);
+      }
+      if (!dropped.length) continue;
+      const reaching = [...kept].some((test) => this.isTestFile(test) && !this.isTypeTest(test));
+      if (!reaching) kept.add(dropped.sort()[0]!);
+      const skipped = dropped.length - (reaching ? 0 : 1);
+      if (skipped) evidence.push(makeEvidence("DEPENDENCY", path, `${skipped} test(s) load ${path} only through the dispatch registry ${registry.module} and never name its operations (${keys.slice(0, 3).join(", ")}${keys.length > 3 ? ", ..." : ""}; diffci.json dispatchRegistries)${reaching ? "" : `; ${dropped[0]} is kept to load it`}`));
+      current = kept;
+    }
+    return current;
+  }
+
   /** True when nothing in the repository runs a Worker (file-references.ts, suiteMayRunWorkers); false,
    * which keeps wrangler configs global, whenever repository contents are unavailable. */
   private workerConfigsOutsideSuite(): boolean {
@@ -644,6 +768,9 @@ export class ImpactAnalyzer {
     this.typeTestGlobs = graphResult.typeTestGlobs ?? [];
     this.bindings = graphResult.bindings;
     this.exportReach = new Map();
+    this.dispatchRegistries = undefined;
+    this.allForward = undefined;
+    this.outsideRegistryClosures = new Map();
     this.runtimeForward = new Map();
     // Where tests may be type-checked as they run (no runtime test selection: Jest, ts-jest, tstyche, tsd,
     // --typecheck), a type import can fail a test too, so the walk follows it as a whole-module edge.
@@ -1660,7 +1787,7 @@ export class ImpactAnalyzer {
     }
 
     const dependents = graph.transitiveDependentsOf(sourcePath);
-    const testDependents = this.exportLevelTests(sourcePath, this.testDependents(graph, sourcePath, dependents), evidence);
+    const testDependents = this.registryLevelTests(sourcePath, this.exportLevelTests(sourcePath, this.testDependents(graph, sourcePath, dependents), evidence), graph, profile, evidence);
     for (const dependent of dependents) {
       if (!this.isTestFile(dependent)) {
         if (!affectedSources.has(dependent)) affectedSources.set(dependent, []);

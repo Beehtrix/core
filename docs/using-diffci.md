@@ -466,6 +466,34 @@ in `diffci.json`. Those loads then select nothing beyond the path-string depende
 your code, the same one `vitest --changed` makes for every computed import: a load whose path is built at run
 time from something else (a directory listing, an environment variable, the working directory) would be missed.
 
+## Declare a dispatch registry
+
+A registry module that spreads many handler objects into one object keyed by operation name makes every test that
+loads it depend on every handler:
+
+```js
+// gateway/worker.mjs
+export const operations = Object.freeze({ ...billingOperations, ...listingOperations /* , ... */ });
+```
+
+Callers pick a handler by name (`operations["listing.read"]`, or a request naming the operation), so a change to one
+handler selected every test that boots the registry. Declare the registry in `diffci.json`:
+
+```json
+{ "dispatchRegistries": [{ "module": "gateway/worker.mjs", "export": "operations" }] }
+```
+
+A test that reaches a changed handler only through the registry is then selected when its own code (everything it
+loads outside the registry) names one of that handler's operations as a quoted string, or enumerates, spreads,
+iterates or computes an index into the registry. DiffCI reads operation names from string, numeric and identifier
+keys, and from `[NAME]` keys whose `NAME` is a top-level string `const` in the handler's file. It narrows nothing
+when the registry itself changes, when a changed handler's names cannot all be read, or when the registry reaches
+the change through a module it does not spread. It keeps one test when none names the handler, so an error while
+the handler loads still fails a selected test. The assumption is yours: code that builds an operation name at run
+time, from a template or by concatenation, would not count as naming it. A test that imports the handler module
+itself (for its constants, say) is always selected, so keep operation names in a small module of their own if many
+tests need them.
+
 ## Declare inputs the graph can't see
 
 Some files reach tests without an import: fixtures loaded by name, `.env.test`, a Prisma schema that generates the client, a migration a test applies. DiffCI looks for tests that name such a file and runs the full suite when it finds none. Declare the edge in `diffci.json` (or the `diffci` key in `package.json`) instead:
@@ -663,6 +691,7 @@ _The named `Tool configuration changed` reasons, including the Mocha fallback, w
 | `Declared input … selects no tests; full validation required` | `inputs` names the changed file, but its `tests` globs match no test file | Fix: point `tests` at existing tests |
 | `Invalid inputs: each entry needs non-empty files and tests glob lists` | `"inputs": [{ "files": ["fixtures/**"] }]` | Fix: give every entry `files` and `tests` |
 | `Invalid computedImports: the only supported value is follow-path-literals` | `"computedImports": "trust"` | Fix: use `"follow-path-literals"` or remove the key |
+| `Invalid dispatchRegistries: each entry needs a repository-relative module path and an export name` | `"dispatchRegistries": [{ "module": "../worker.mjs" }]` | Fix: give every entry a repository-relative `module` and an `export` identifier |
 | `Invalid importer TypeScript configuration: …` | Break the JSON in `tsconfig.json`. A `tsconfig.json` in a nested package that is not a workspace member, and whose stated paths stay inside it, decides only changes that reach that package, such as an E2E app whose config extends a generated `.nuxt/tsconfig.json` | No |
 | `Unsupported … …; root-relative test discovery requires full validation` | Set `root: "./src"` in `vitest.config.ts` or `rootDir` in `jest.config.js`. A root that names the config's own directory is supported: `"."`, `__dirname`, `import.meta.dirname`, `dirname(fileURLToPath(import.meta.url))`, `fileURLToPath(new URL(".", import.meta.url))` or `resolve()` of one of these, directly or through a top-level `const`, with the helpers imported from `node:path` and `node:url` | No |
 | `Multiple runner configurations require completely understood explicit test includes; full validation required` | Keep both `vitest.config.ts` and `jest.config.js` without explicit `include`/`testMatch` | No |

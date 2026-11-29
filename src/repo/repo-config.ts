@@ -50,6 +50,11 @@ export interface DiffCiRepositoryConfig {
    * strings in its code, which the graph already follows as `path-literal` edges, so the load selects
    * nothing more (2026-11-10, payloadcms/payload's `dynamicImport` of test-named configs). */
   computedImports?: "follow-path-literals";
+  /** Modules whose named export is an object built by spreading handler objects keyed by operation name,
+   * which callers dispatch through by that name (dispatch-registry.ts). A test that reaches a changed
+   * handler only through the registry is selected when its own code names one of that handler's
+   * operations (2026-11-29, DentalPresence's D1 gateway `gatewayOperations`). */
+  dispatchRegistries?: { module: string; export: string }[];
   configurationError?: string;
 }
 
@@ -86,7 +91,14 @@ function parseConfig(raw: unknown): DiffCiRepositoryConfig {
   const inputs = record.inputs;
   const validInputs = Array.isArray(inputs) && inputs.every((entry: unknown) => entry !== null && typeof entry === "object"
     && globs((entry as Record<string, unknown>).files) && globs((entry as Record<string, unknown>).tests));
+  // Malformed is an error, as for `inputs`: a repository that wrote a declaration expects it to apply.
+  const registries = record.dispatchRegistries;
+  const validRegistries = Array.isArray(registries) && registries.length > 0 && registries.every((entry: unknown) => entry !== null && typeof entry === "object"
+    && safePath((entry as Record<string, unknown>).module) && typeof (entry as Record<string, unknown>).export === "string"
+    && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test((entry as Record<string, unknown>).export as string));
   return {
+    ...(validRegistries ? { dispatchRegistries: (registries as { module: string; export: string }[]).map((entry) => ({ module: entry.module, export: entry.export })) }
+      : registries !== undefined ? { configurationError: "Invalid dispatchRegistries: each entry needs a repository-relative module path and an export name" } : {}),
     ...(alwaysRunTests && alwaysRunTests.length > 0 ? { alwaysRunTests } : {}),
     ...(validInputs && inputs.length > 0
       ? { inputs: (inputs as DeclaredInput[]).map(({ files, tests }) => ({ files: [...files], tests: [...tests] })) }
@@ -107,7 +119,7 @@ export function readRepositoryConfig(repoPath: string, packageJson?: Record<stri
   const dedicated = readJsonFile(join(repoPath, "diffci.json"));
   if (dedicated) {
     const parsed = parseConfig(dedicated);
-    if (parsed.alwaysRunTests || parsed.inputs || parsed.go || parsed.vue || parsed.maven || parsed.computedImports || parsed.configurationError) return parsed;
+    if (parsed.alwaysRunTests || parsed.inputs || parsed.go || parsed.vue || parsed.maven || parsed.computedImports || parsed.dispatchRegistries || parsed.configurationError) return parsed;
   }
   const pkg = packageJson ?? readJsonFile(join(repoPath, "package.json"));
   return parseConfig(pkg?.diffci);
