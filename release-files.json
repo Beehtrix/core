@@ -385,6 +385,7 @@
     "packages/diffci-cli/tests/client/verify-multi-command.test.ts",
     "packages/diffci-cli/tests/client/verify-redact-paths.test.ts",
     "packages/diffci-cli/tests/client/shell-path.test.ts",
+    "packages/diffci-cli/tests/client/isolated-worktree-sweep.test.ts",
     "packages/diffci-cli/tests/client/verify-scoped.test.ts",
     "packages/diffci-cli/tests/client/verify-snapshot.test.ts",
     "packages/diffci-cli/tests/client/verify-summary.test.ts",

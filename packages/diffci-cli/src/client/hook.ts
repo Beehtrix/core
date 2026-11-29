@@ -107,6 +107,10 @@ verify_in_worktree() {
   fi
   linked=""
   result=0
+  # Interrupted (Ctrl+C, a closed terminal, a kill): clean up as on a normal finish. A process killed
+  # outright runs no trap; DiffCI's next temporary worktree sweeps what it left (isolated-worktree.ts).
+  trap 'cleanup_worktree; exit 130' INT
+  trap 'cleanup_worktree; exit 143' TERM HUP
   # Blob ids, not bytes: Git normalizes line endings (core.autocrlf) the same way on both sides.
   for lock in package-lock.json npm-shrinkwrap.json pnpm-lock.yaml yarn.lock bun.lock bun.lockb; do
     here=""; pushed=""
@@ -128,12 +132,18 @@ verify_in_worktree() {
     (cd "$tree" && diffci_runs && ${command} verify --base "$1" --head "$2" </dev/null)
     result=$?
   fi
+  cleanup_worktree
+  trap - INT TERM HUP
+  return $result
+}
+
+cleanup_worktree() {
   # Links first: removing the worktree must never reach through a link into this checkout.
   for link in $linked; do unlink_dir "$link"; done
+  linked=""
   git worktree remove --force "$tree" >/dev/null 2>&1 || rm -rf "$tree"
   git worktree prune >/dev/null 2>&1
   rmdir "$tmp" 2>/dev/null
-  return $result
 }
 
 while read -r local_ref local_sha remote_ref remote_sha; do

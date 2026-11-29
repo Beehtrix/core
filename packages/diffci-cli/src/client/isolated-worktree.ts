@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -18,7 +18,9 @@ import { dirname, join, resolve } from "node:path";
  *
  * Cleanup. `dispose` removes the links first, so removing the worktree can never reach through a link
  * into the real dependencies, then the worktree and its registration. It runs on success, failure and
- * timeout (the caller's `finally`), and on SIGINT, SIGTERM and SIGHUP.
+ * timeout (the caller's `finally`), and on SIGINT, SIGTERM and SIGHUP. A process killed outright (a
+ * Windows process-tree kill, SIGKILL) runs none of that, so the next worktree first sweeps abandoned ones
+ * (sweepAbandonedWorktrees).
  */
 export interface IsolatedWorktree {
   path: string;
@@ -124,15 +126,92 @@ function removeLink(path: string): boolean {
   }
 }
 
+/** Temporary directories DiffCI creates: `diffci-scoped-` here, `diffci-push-` in the pre-push hook (hook.ts). */
+const TEMPORARY_NAME = /^diffci-(?:scoped|push)-[A-Za-z0-9]{6}$/;
+/** Written into each temporary directory created here, so a sweep can tell a live run from an abandoned one. */
+const OWNER_FILE = "owner.json";
+/** The hook's directories carry no owner: they are abandoned once older than any push verification runs. */
+export const UNOWNED_STALE_MS = 6 * 60 * 60 * 1000;
+/** An owner process still alive after this long is a reused process id, not the run that made the worktree. */
+export const OWNED_STALE_MS = 24 * 60 * 60 * 1000;
+
+function processAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
+}
+
+/** Whether a temporary directory belongs to no live run: its owner exited, or it has none and is old. */
+export function abandonedTemporary(directory: string, now = Date.now()): boolean {
+  let owner: { pid?: unknown; created?: unknown } | undefined;
+  try { owner = JSON.parse(readFileSync(join(directory, OWNER_FILE), "utf8")); } catch { owner = undefined; }
+  if (owner && typeof owner.pid === "number") {
+    if (owner.pid === process.pid) return false;
+    const created = typeof owner.created === "string" ? Date.parse(owner.created) : Number.NaN;
+    return !processAlive(owner.pid) || (Number.isFinite(created) && now - created > OWNED_STALE_MS);
+  }
+  try { return now - statSync(directory).mtimeMs > UNOWNED_STALE_MS; } catch { return false; }
+}
+
+/** Removes every symbolic link and junction under `root` without ever following one; true when none is left. */
+function removeAllLinks(root: string): boolean {
+  let clean = true;
+  const walk = (directory: string) => {
+    let entries: string[];
+    try { entries = readdirSync(directory); } catch { return; }
+    for (const name of entries) {
+      const entry = join(directory, name);
+      let stat;
+      try { stat = lstatSync(entry); } catch { continue; }
+      // lstat, not the directory entry's type: a link is never descended into, so nothing behind it is touched.
+      if (stat.isSymbolicLink()) { if (!removeLink(entry)) clean = false; }
+      else if (stat.isDirectory()) walk(entry);
+    }
+  };
+  walk(root);
+  return clean;
+}
+
+/**
+ * Removes temporary worktrees that runs killed outright left behind (2026-11-29).
+ *
+ * WHY. `dispose` runs on success, failure, timeout and catchable signals, but a Windows process-tree kill
+ * (an agent's command timeout) or SIGKILL runs nothing. DentalPresence's temporary folder held 17 such
+ * directories after two weeks: 6 still registered as worktrees with their node_modules junctions, the rest
+ * half-emptied later by the system's temp cleanup, which skips junctions. Nothing ever removed them.
+ *
+ * HOW. Each `diffci-scoped-` and `diffci-push-` directory in the temporary folder that no live run owns
+ * (abandonedTemporary) loses its links first, exactly as dispose does, and only then is deleted; a
+ * directory whose links cannot all be removed is left alone. `git worktree prune` then drops the
+ * registrations. Directories of other repositories go too: they are just as abandoned, and their
+ * repositories prune the registration on their next worktree command. Returns the directories removed.
+ */
+export function sweepAbandonedWorktrees(repoPath: string, now = Date.now(), temporaryRoot = tmpdir()): string[] {
+  let names: string[];
+  try { names = readdirSync(temporaryRoot); } catch { return []; }
+  const removed: string[] = [];
+  for (const name of names) {
+    if (!TEMPORARY_NAME.test(name)) continue;
+    const directory = join(temporaryRoot, name);
+    if (!abandonedTemporary(directory, now)) continue;
+    if (!removeAllLinks(directory)) continue;
+    try { rmSync(directory, { recursive: true, force: true, maxRetries: 2 }); } catch { /* a locked file: the next sweep retries */ }
+    if (!existsSync(directory)) removed.push(directory);
+  }
+  if (removed.length) git(repoPath, ["worktree", "prune"]);
+  return removed;
+}
+
 export function createIsolatedWorktree(repoPathInput: string, baseSha: string, treeSha: string): IsolatedWorktree | { error: string } {
   const repoPath = resolve(repoPathInput);
   const mismatched = lockfileMismatches(repoPath, treeSha);
   if (mismatched.length) {
     return { error: `${mismatched.join(", ")} in the verified files differs from this checkout's, so its installed dependencies do not match; install dependencies for it, or include the lockfile change the installed dependencies were made from` };
   }
+  sweepAbandonedWorktrees(repoPath);
   // The long form of the path: an 8.3 temporary directory (C:\Users\ABCDEF~1) would not match the
   // repository root Git reports inside the worktree.
   const temporary = realpathSync.native(mkdtempSync(join(tmpdir(), "diffci-scoped-")));
+  try { writeFileSync(join(temporary, OWNER_FILE), `${JSON.stringify({ pid: process.pid, created: new Date().toISOString() })}\n`); } catch { /* unowned: swept only once old */ }
   const path = join(temporary, "tree");
   const added = git(repoPath, ["worktree", "add", "--quiet", "--detach", "--no-checkout", path, baseSha]);
   if (!added.ok) {
