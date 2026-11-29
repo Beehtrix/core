@@ -664,8 +664,10 @@ export class ImpactAnalyzer {
       const forward = this.forwardEdges(graph);
       this.dispatchRegistries = declared.map(({ module, export: exportName }) => {
         if (!read) return { module, exportName, error: "repository contents are unavailable" };
-        const targets = new Set(forward.get(module) ?? []);
-        return readDispatchRegistry(module, exportName, read, (specifier) => specifierCandidates(module, specifier).find((candidate) => targets.has(candidate)));
+        return readDispatchRegistry(module, exportName, read, (from, specifier) => {
+          const targets = new Set(forward.get(from) ?? []);
+          return specifierCandidates(from, specifier).find((candidate) => targets.has(candidate));
+        });
       });
     }
     return this.dispatchRegistries;

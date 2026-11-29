@@ -18,7 +18,8 @@ import ts from "typescript";
  * WHAT. A repository declares the registry (diffci.json `dispatchRegistries`). This module reads it: each
  * spread in the registry object is mapped to the module it is imported from (an entry), and each entry's
  * exported handler object to its operation names. Names are string, numeric or identifier keys, or a
- * computed `[NAME]` whose `NAME` is a top-level `const` holding a string literal in the same file. Any key
+ * computed `[NAME]` whose `NAME` is a top-level `const` holding a string literal, in the same file or in a
+ * module it imports `NAME` from by a relative path (a shared contract module, one hop). Any key
  * it cannot read leaves that entry's names unknown, and an unknown entry is never narrowed
  * (ImpactAnalyzer.registryLevelTests decides what selects).
  */
@@ -92,8 +93,38 @@ function exportedObject(file: ts.SourceFile, name: string): ts.ObjectLiteralExpr
   return undefined;
 }
 
-/** Every operation name an object literal defines, or undefined when one cannot be read. */
-export function objectKeys(object: ts.ObjectLiteralExpression, consts: ReadonlyMap<string, ts.Expression>): string[] | undefined {
+/** Names a file imports by name from a module: local name to specifier and exported name. Type-only imports are left out. */
+function namedImports(file: ts.SourceFile): Map<string, { specifier: string; name: string }> {
+  const imported = new Map<string, { specifier: string; name: string }>();
+  for (const statement of file.statements) {
+    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier) || statement.importClause?.isTypeOnly) continue;
+    const bindings = statement.importClause?.namedBindings;
+    if (!bindings || !ts.isNamedImports(bindings)) continue;
+    for (const element of bindings.elements) {
+      if (element.isTypeOnly) continue;
+      imported.set(element.name.text, { specifier: statement.moduleSpecifier.text, name: (element.propertyName ?? element.name).text });
+    }
+  }
+  return imported;
+}
+
+/** The string an exported top-level `const name = "..."` holds in `source`, or undefined. */
+export function exportedString(path: string, source: string, name: string): string | undefined {
+  const file = parse(path, source);
+  for (const statement of file.statements) {
+    if (!ts.isVariableStatement(statement) || !isExported(statement) || !(statement.declarationList.flags & ts.NodeFlags.Const)) continue;
+    for (const declaration of statement.declarationList.declarations) {
+      if (!ts.isIdentifier(declaration.name) || declaration.name.text !== name || !declaration.initializer) continue;
+      const value = unwrap(declaration.initializer);
+      return ts.isStringLiteral(value) || ts.isNoSubstitutionTemplateLiteral(value) ? value.text : undefined;
+    }
+  }
+  return undefined;
+}
+
+/** Every operation name an object literal defines, or undefined when one cannot be read. `importedString`
+ * resolves a computed key's identifier the file imports rather than defines. */
+export function objectKeys(object: ts.ObjectLiteralExpression, consts: ReadonlyMap<string, ts.Expression>, importedString: (local: string) => string | undefined = () => undefined): string[] | undefined {
   const keys: string[] = [];
   for (const property of object.properties) {
     if (ts.isSpreadAssignment(property)) return undefined;
@@ -104,7 +135,12 @@ export function objectKeys(object: ts.ObjectLiteralExpression, consts: ReadonlyM
       let expression: ts.Expression = name.expression;
       if (ts.isIdentifier(expression)) {
         const initializer = consts.get(expression.text);
-        if (!initializer) return undefined;
+        if (!initializer) {
+          const value = importedString(expression.text);
+          if (value === undefined) return undefined;
+          keys.push(value);
+          continue;
+        }
         expression = unwrap(initializer);
       }
       if (ts.isStringLiteral(expression) || ts.isNoSubstitutionTemplateLiteral(expression)) { keys.push(expression.text); continue; }
@@ -114,35 +150,35 @@ export function objectKeys(object: ts.ObjectLiteralExpression, consts: ReadonlyM
   return keys;
 }
 
-/** Operation names of `binding` as exported by an entry module's source. */
-export function entryKeys(path: string, source: string, binding: string): string[] | undefined {
+/** Operation names of `binding` as exported by an entry module's source. `resolveImport` reads the string
+ * an imported constant holds (relative specifiers only); without it, imported constants are unreadable. */
+export function entryKeys(path: string, source: string, binding: string, resolveImport?: (specifier: string, name: string) => string | undefined): string[] | undefined {
   const file = parse(path, source);
   const object = exportedObject(file, binding);
-  return object ? objectKeys(object, topLevelConsts(file)) : undefined;
+  if (!object) return undefined;
+  const imported = namedImports(file);
+  return objectKeys(object, topLevelConsts(file), (local) => {
+    const origin = imported.get(local);
+    return origin && resolveImport && origin.specifier.startsWith(".") ? resolveImport(origin.specifier, origin.name) : undefined;
+  });
 }
 
 /**
- * Reads a declared registry. `resolve` maps a relative module specifier written in the registry to the
+ * Reads a declared registry. `resolve` maps a relative module specifier written in `from` to the
  * repository path the dependency graph resolved it to (undefined when it did not).
  */
 export function readDispatchRegistry(
   module: string,
   exportName: string,
   read: (path: string) => string | undefined,
-  resolve: (specifier: string) => string | undefined,
+  resolve: (from: string, specifier: string) => string | undefined,
 ): DispatchRegistry {
   const source = read(module);
   if (source === undefined) return { module, exportName, error: `${module} could not be read` };
   const file = parse(module, source);
   const object = exportedObject(file, exportName);
   if (!object) return { module, exportName, error: `${module} does not export \`${exportName}\` as an object literal` };
-  const imported = new Map<string, { specifier: string; name: string }>();
-  for (const statement of file.statements) {
-    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier) || statement.importClause?.isTypeOnly) continue;
-    const bindings = statement.importClause?.namedBindings;
-    if (!bindings || !ts.isNamedImports(bindings)) continue;
-    for (const element of bindings.elements) imported.set(element.name.text, { specifier: statement.moduleSpecifier.text, name: (element.propertyName ?? element.name).text });
-  }
+  const imported = namedImports(file);
   const entries: RegistryEntry[] = [];
   for (const property of object.properties) {
     // The registry's own keys belong to the registry module, which always selects every importer.
@@ -151,10 +187,15 @@ export function readDispatchRegistry(
     if (!ts.isIdentifier(spread)) return { module, exportName, error: `${module} spreads an expression into \`${exportName}\` that is not an imported name` };
     const origin = imported.get(spread.text);
     if (!origin) return { module, exportName, error: `${module} spreads \`${spread.text}\`, which it does not import by name` };
-    const target = origin.specifier.startsWith(".") ? resolve(origin.specifier) : undefined;
+    const target = origin.specifier.startsWith(".") ? resolve(module, origin.specifier) : undefined;
     if (!target) return { module, exportName, error: `${module} imports \`${spread.text}\` from ${origin.specifier}, which did not resolve to a repository file` };
     const entrySource = read(target);
-    entries.push({ module: target, binding: origin.name, keys: entrySource === undefined ? undefined : entryKeys(target, entrySource, origin.name) });
+    const fromContract = (specifier: string, name: string): string | undefined => {
+      const contract = resolve(target, specifier);
+      const contractSource = contract === undefined ? undefined : read(contract);
+      return contract === undefined || contractSource === undefined ? undefined : exportedString(contract, contractSource, name);
+    };
+    entries.push({ module: target, binding: origin.name, keys: entrySource === undefined ? undefined : entryKeys(target, entrySource, origin.name, fromContract) });
   }
   return { module, exportName, entries };
 }

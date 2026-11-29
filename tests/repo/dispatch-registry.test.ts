@@ -32,11 +32,25 @@ describe("reading a dispatch registry", () => {
       "g/a.mjs": `export const aOps = { "a.read": 1 };\n`,
       "g/b.mjs": `export const renamed = { "b.read": 1 };\n`,
     };
-    const registry = readDispatchRegistry("g/worker.mjs", "ops", (path) => files[path], (specifier) => `g/${specifier.slice(2)}`);
+    const registry = readDispatchRegistry("g/worker.mjs", "ops", (path) => files[path], (_from, specifier) => `g/${specifier.slice(2)}`);
     assert.deepEqual(registry.entries, [{ module: "g/a.mjs", binding: "aOps", keys: ["a.read"] }, { module: "g/b.mjs", binding: "renamed", keys: ["b.read"] }]);
   });
+  it("reads a computed name a handler imports from a contract module, one hop", () => {
+    const files: Record<string, string> = {
+      "g/worker.mjs": `import { aOps } from './a.mjs';\nexport const ops = { ...aOps };\n`,
+      "g/a.mjs": `import { A_READ, A_LIMIT } from './a-contract.mjs';\nexport const aOps = { [A_READ]: () => A_LIMIT };\n`,
+      "g/a-contract.mjs": `export const A_READ = "a.read";\nexport const A_LIMIT = 5;\n`,
+      "g/b.mjs": `import { B_READ } from './b-contract.mjs';\nexport const bOps = { [B_READ]: () => 1 };\n`,
+      "g/b-contract.mjs": `const B_READ = "b.read";\nexport { B_READ };\n`,
+    };
+    const resolve = (_from: string, specifier: string) => `g/${specifier.slice(2)}`;
+    assert.deepEqual(readDispatchRegistry("g/worker.mjs", "ops", (path) => files[path], resolve).entries?.[0]?.keys, ["a.read"]);
+    // A constant the contract does not export as a string literal declaration stays unknown.
+    files["g/worker.mjs"] = `import { bOps } from './b.mjs';\nexport const ops = { ...bOps };\n`;
+    assert.equal(readDispatchRegistry("g/worker.mjs", "ops", (path) => files[path], resolve).entries?.[0]?.keys, undefined);
+  });
   it("refuses a registry whose spreads it cannot trace", () => {
-    const read = (source: string) => readDispatchRegistry("w.mjs", "ops", () => source, (s) => s);
+    const read = (source: string) => readDispatchRegistry("w.mjs", "ops", () => source, (_from, s) => s);
     assert.ok(read(`const local = {};\nexport const ops = { ...local };\n`).error);
     assert.ok(read(`import { a } from 'pkg';\nexport const ops = { ...a };\n`).error);
     assert.ok(read(`export const other = {};\n`).error);
@@ -120,6 +134,15 @@ describe("dispatch-registry selection end to end", () => {
     const { tests, evidence } = await selected({ "gateway/b.mjs": `const extra = { "b.extra": () => 1 };\nexport const bOps = { ...extra, "b.write": () => 3 };\n` });
     assert.deepEqual(tests, all);
     assert.ok(evidence.some((m) => m.includes("could not be read statically")), evidence.join("\n"));
+  });
+  it("follows operation names kept in a contract module that the handler and its callers both import", async () => {
+    const contract = {
+      "gateway/a-contract.mjs": `export const A_READ = "a.read";\n`,
+      "gateway/a.mjs": `import { shared } from './shared.mjs';\nimport { A_READ } from './a-contract.mjs';\nexport const aOps = { [A_READ]: () => shared + 1 };\n`,
+      "client/a-client.mjs": `import { A_READ } from "../gateway/a-contract.mjs";\nexport const readA = (gateway) => gateway(A_READ);\n`,
+    };
+    const { tests } = await selected({ "gateway/a.mjs": `import { shared } from './shared.mjs';\nimport { A_READ } from './a-contract.mjs';\nexport const aOps = { [A_READ]: () => shared + 2 };\n` }, true, contract);
+    assert.deepEqual(tests, ["tests/a.test.ts", "tests/all.test.ts"]);
   });
   it("keeps one importer to load a handler no test names, when nothing uses the whole registry", async () => {
     const named = { "tests/all.test.ts": `import { ops } from "../gateway/worker.mjs";\nimport { test } from "vitest";\ntest("all", () => ops["a.read"]());\n` };

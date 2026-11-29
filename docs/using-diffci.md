@@ -486,7 +486,8 @@ handler selected every test that boots the registry. Declare the registry in `di
 A test that reaches a changed handler only through the registry is then selected when its own code (everything it
 loads outside the registry) names one of that handler's operations as a quoted string, or enumerates, spreads,
 iterates or computes an index into the registry. DiffCI reads operation names from string, numeric and identifier
-keys, and from `[NAME]` keys whose `NAME` is a top-level string `const` in the handler's file. It narrows nothing
+keys, and from `[NAME]` keys whose `NAME` is a top-level string `const` in the handler's file or exported by a
+module the handler imports it from by a relative path, such as a contract module its callers share. It narrows nothing
 when the registry itself changes, when a changed handler's names cannot all be read, or when the registry reaches
 the change through a module it does not spread. It keeps one test when none names the handler, so an error while
 the handler loads still fails a selected test. The assumption is yours: code that builds an operation name at run
