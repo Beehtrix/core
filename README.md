@@ -105,8 +105,10 @@ as `io.github.DiffCI/diffci`, and on
 [Glama](https://glama.ai/mcp/servers/DiffCI/core),
 [Agent Tools](https://agent-tools.cloud/mcp/servers/diffci-diffci-com),
 [Wellknown](https://wellknown.network/agents/diffci),
-[Agenstry](https://agenstry.com/mcp/io.github.diffci/diffci) and
-[SealKeeper](https://sealkeeper.run/agents/diffci.com/diffci-com).
+[Agenstry](https://agenstry.com/mcp/io.github.diffci/diffci),
+[SealKeeper](https://sealkeeper.run/agents/diffci.com/diffci-com),
+[mcpservers.org](https://mcpservers.org/servers/diffci/core) and
+[MCP Market](https://mcp.market/server/diffci-diffci).
 
 ## Use it from your coding agent
 
