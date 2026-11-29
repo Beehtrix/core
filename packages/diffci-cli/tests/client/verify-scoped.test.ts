@@ -176,6 +176,34 @@ describe("verify --staged and --paths in a checkout shared by two sessions", () 
     }
   });
 
+  it("stops before running when --paths leaves out a deleted file that imports a verified file (2026-11-29)", () => {
+    const { root, dir } = fixture();
+    try {
+      // The change drops beta and deletes its test; alpha's test is deleted too but does not touch beta.
+      write(dir, "src/beta.js", "export const other = () => 2;\n");
+      rmSync(join(dir, "test/beta.test.js"));
+      rmSync(join(dir, "test/alpha.test.js"));
+      git(dir, "add", "-A", "--", "test");
+      const marker = join(root, "ran.txt");
+
+      const omitted = verify(dir, ["--paths", "src/beta.js"], { DIFFCI_TEST_MARKER: marker });
+      assert.equal(omitted.status, 2, omitted.stdout + omitted.stderr);
+      assert.equal(omitted.report.verification, "blocked");
+      assert.equal(omitted.report.safe_to_continue, false);
+      assert.match(omitted.report.reason, /deleted in this checkout are not in --paths .*test\/beta\.test\.js/);
+      assert.doesNotMatch(omitted.report.reason, /alpha\.test/, "a deleted file that imports nothing verified is not named");
+      assert.equal(existsSync(marker), false, "no test ran");
+      assert.equal(worktreeCount(dir), 1);
+
+      // Naming the deletion verifies the tree the commit has; the unrelated omitted deletion does not block.
+      const named = verify(dir, ["--paths", "src/beta.js", "test/beta.test.js"], { DIFFCI_TEST_MARKER: marker });
+      assert.equal(named.status, 0, named.stdout + named.stderr);
+      assert.notEqual(named.report.verification, "blocked");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("verifies against the HEAD version of an excluded file a scoped file imports, and says so", () => {
     const { root, dir } = fixture();
     try {

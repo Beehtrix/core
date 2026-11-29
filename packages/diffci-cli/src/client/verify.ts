@@ -157,6 +157,8 @@ interface VerifyOptions {
   coverage?: boolean;
   /** Receives the dependency graph the analysis built (verifyScoped reads its edges). */
   onGraph?: (result: DependencyGraphResult) => void;
+  /** Called after selection, before any check or test runs; a returned reason blocks without running. */
+  beforeRun?: () => string | undefined;
 }
 
 export interface VerifyChangedOptions extends VerifyOptions {}
@@ -633,6 +635,12 @@ async function verifyChangedSnapshot(options: VerifyChangedOptions): Promise<Ver
       selectTestPhases: true,
       ...(options.onGraph ? { onGraph: options.onGraph } : {}),
     });
+    const stop = options.beforeRun?.();
+    if (stop) {
+      return blocked(before, "working-tree", stop, { status: "not_needed", fallback_reasons: [] }, {
+        changedFiles: observation.result?.changedFileCount ?? 0,
+      });
+    }
     return await executeObservation({ ...options, repoPath }, "working-tree", before, observation);
   } finally {
     rmSync(temporaryDirectory, { recursive: true, force: true });
@@ -657,6 +665,11 @@ export function scopedChanges(repoPath: string, scope: VerificationTreeScope): {
     verified: snapshotChanges(repoPath, `${scoped.baseSha}^{tree}`, scoped.treeSha),
     excluded: snapshotChanges(repoPath, scoped.treeSha, checkout.treeSha),
   };
+}
+
+export function resurrectedDeletionReason(paths: readonly string[]): string {
+  const listed = paths.slice(0, 5).join(", ") + (paths.length > 5 ? ` and ${paths.length - 5} more` : "");
+  return `${paths.length} file(s) deleted in this checkout are not in --paths and import a verified file, so they would run at their HEAD version (${listed}); add the deleted paths to --paths, or restore them if the commit keeps them`;
 }
 
 export async function verifyScoped(options: VerifyScopedOptions): Promise<VerificationReport> {
@@ -708,8 +721,23 @@ async function verifyScopedTree(options: VerifyScopedOptions): Promise<Verificat
   let forward: Record<string, string[]> | undefined;
   let inner: VerificationReport;
   let cleaned: boolean;
+  // `--paths` leaves out a file this checkout deleted: the worktree holds it at its HEAD version. When it
+  // imports a verified file it would be checked and tested against the change, a tree no commit of the
+  // change has (2026-11-29: a run failed only on such resurrected tests). Stop before anything runs.
+  const verifiedPaths = new Set(verified.map((change) => change.path));
+  const omittedDeletions = kind === "paths" ? excluded.filter((change) => change.status === "deleted").map((change) => change.path) : [];
+  const beforeRun = omittedDeletions.length === 0 ? undefined : () => {
+    if (!forward) return undefined;
+    const resurrected = omittedDeletions.filter((path) => (forward![path] ?? []).some((target) => verifiedPaths.has(target)));
+    return resurrected.length === 0 ? undefined : resurrectedDeletionReason(resurrected.map(shown));
+  };
   try {
-    inner = await verifyChangedSnapshot({ ...options, repoPath: worktree.path, onGraph: (graph) => { forward = graph.graph.forward; } });
+    inner = await verifyChangedSnapshot({
+      ...options,
+      repoPath: worktree.path,
+      onGraph: (graph) => { forward = graph.graph.forward; },
+      ...(beforeRun ? { beforeRun } : {}),
+    });
   } finally {
     cleaned = worktree.dispose();
   }
