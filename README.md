@@ -266,6 +266,10 @@ The separate `estimateImpact` API can calculate `estimatedUsd`, `estimatedKwh`, 
 
 DiffCI Core is supported by its [GitHub Sponsors](https://github.com/sponsors/DiffCI). Sponsorship funds maintenance, broader language and CI support, and reproducible benchmarks.
 
+### Current goal: a dedicated replay machine ($3,000)
+
+Every DiffCI benchmark replays a project's real CI history: it reruns past commits and checks whether DiffCI would have caught each failure. Compute is limited today, so only a few projects can be replayed. A dedicated machine (about $3,000) would let DiffCI replay more open-source projects, publish more results, and catch misses before you hit them. [One-time sponsorships](https://github.com/sponsors/DiffCI) go straight to this.
+
 ### Partners
 
 No Partner sponsors yet. [Become the first](https://github.com/sponsors/DiffCI).
