@@ -1,7 +1,7 @@
 {
   "name": "diffci",
   "displayName": "DiffCI",
-  "version": "0.3.73",
+  "version": "0.3.74",
   "description": "Verify an agent's change before push: affected tests and checks, a receipt, full fallback when unsure.",
   "author": {
     "name": "DiffCI",
