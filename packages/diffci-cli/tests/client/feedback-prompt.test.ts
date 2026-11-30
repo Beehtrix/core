@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { formatFeedbackPrompt, markFeedbackPromptShown, shouldShowFeedbackPrompt } from "../../src/client/feedback-prompt.js";
+import { formatFeedbackPrompt, formatStarPrompt, markFeedbackPromptShown, markStarPromptShown, shouldShowFeedbackPrompt, shouldShowStarPrompt } from "../../src/client/feedback-prompt.js";
 
 test("feedback prompt is interactive-only, suppressible and at most weekly", () => {
   const home = mkdtempSync(join(tmpdir(), "diffci-feedback-"));
@@ -28,4 +28,21 @@ test("feedback prompt names the count-only choice only while repository names ar
   assert.match(formatFeedbackPrompt("repo"), /diffci telemetry --mode count-only/);
   assert.doesNotMatch(formatFeedbackPrompt("count-only"), /diffci telemetry/);
   assert.match(formatFeedbackPrompt("count-only"), /diffci\.com\/#pilot/);
+});
+
+test("star prompt shows once per machine, interactive-only and suppressible", () => {
+  const home = mkdtempSync(join(tmpdir(), "diffci-star-"));
+  const env = { DIFFCI_TELEMETRY_HOME: home };
+  try {
+    assert.equal(shouldShowStarPrompt({}, env, true), true);
+    assert.equal(shouldShowStarPrompt({}, env, false), false);
+    assert.equal(shouldShowStarPrompt({ json: true }, env, true), false);
+    assert.equal(shouldShowStarPrompt({ quiet: true }, env, true), false);
+    assert.equal(shouldShowStarPrompt({}, { ...env, CI: "true" }, true), false);
+    assert.equal(shouldShowStarPrompt({}, { ...env, DIFFCI_MCP: "1" }, true), false);
+    assert.equal(shouldShowStarPrompt({}, { ...env, DIFFCI_NO_FEEDBACK_PROMPT: "1" }, true), false);
+    assert.match(formatStarPrompt(), /https:\/\/github\.com\/DiffCI\/core/);
+    markStarPromptShown(env);
+    assert.equal(shouldShowStarPrompt({}, env, true), false);
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });

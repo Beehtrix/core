@@ -158,7 +158,7 @@ export function gateVerdict({ verifyEnabled, verifyStatus, report, receipt, agen
   const kept = uploaded ? (receipt ? "The observation report and verification receipt are uploaded as an artifact. " : "The observation report is uploaded as an artifact. ") : "";
   lines.push(
     "",
-    `${runUrl ? `[Plan and verification output](${runUrl}) · ` : ""}${kept}Via [DiffCI](https://github.com/DiffCI/core), open source (MIT).`,
+    `${runUrl ? `[Plan and verification output](${runUrl}) · ` : ""}${kept}Via [DiffCI](https://github.com/DiffCI/core), open source (MIT). Helpful? [⭐ Star DiffCI/core](https://github.com/DiffCI/core) so others can find it.`,
   );
 
   return {

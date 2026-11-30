@@ -213,7 +213,7 @@ export function formatComment(report, { marker, runUrl, notice }) {
   if (notice) lines.push("", formatUpdateLine(notice));
   lines.push(
     "",
-    `<sub>${runUrl ? `[Details in the job summary](${runUrl}) · ` : ""}Observation only: DiffCI skipped and changed nothing. Via [DiffCI](https://github.com/DiffCI/core), open source (MIT).</sub>`,
+    `<sub>${runUrl ? `[Details in the job summary](${runUrl}) · ` : ""}Observation only: DiffCI skipped and changed nothing. Via [DiffCI](https://github.com/DiffCI/core), open source (MIT). Helpful? [⭐ Star DiffCI/core](https://github.com/DiffCI/core) so others can find it.</sub>`,
   );
   return lines.join("\n");
 }

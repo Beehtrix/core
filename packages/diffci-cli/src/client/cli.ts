@@ -57,7 +57,7 @@ import { githubDeliveryWarning } from "./delivery-warning.js";
 import { formatJobSummary } from "./job-summary.js";
 import { configureTelemetry, readTelemetryPreference, recordUsage, telemetryNotice } from "./telemetry.js";
 import { observationSelection, planSelection, verificationSelection, type UsageStreak } from "./usage-signal.js";
-import { formatFeedbackPrompt, markFeedbackPromptShown, shouldShowFeedbackPrompt } from "./feedback-prompt.js";
+import { formatFeedbackPrompt, formatStarPrompt, markFeedbackPromptShown, markStarPromptShown, shouldShowFeedbackPrompt, shouldShowStarPrompt } from "./feedback-prompt.js";
 import { detectSpecificationConflicts, readSpecificationFile } from "./spec-conflicts.js";
 import { formatVerificationSummary, verificationExitCode, verifyChanged, verifyRange, verifyScoped, type VerificationReport } from "./verify.js";
 import { startWatch } from "./watch.js";
@@ -1699,6 +1699,7 @@ the seconds the fix took (from the outcome log; not in CI). No commit,
 path, test name, report, content or machine details are sent. Only DO_NOT_TRACK=1, DIFFCI_NO_SEND=1 or DIFFCI_SHARE_USAGE=0 stop counting;
 --no-send stops report uploads only.
 Interactive check and observe runs print feedback links to stderr at most weekly; they send nothing.
+The first passing interactive verify on a machine prints one star link, once.
 CI, MCP, --json and --quiet never show them; DIFFCI_NO_FEEDBACK_PROMPT=1 hides them.
 `;
 
@@ -1707,6 +1708,12 @@ function maybeShowFeedbackPrompt(flags: Record<string, string | boolean>, env: N
   // stderr keeps piped stdout unchanged.
   console.error(formatFeedbackPrompt(readTelemetryPreference(env).mode));
   markFeedbackPromptShown(env);
+}
+
+function maybeShowStarPrompt(flags: Record<string, string | boolean>, env: NodeJS.ProcessEnv): void {
+  if (!shouldShowStarPrompt(flags, env, process.stderr.isTTY === true)) return;
+  console.error(formatStarPrompt());
+  markStarPromptShown(env);
 }
 
 async function main(): Promise<void> {
@@ -1753,6 +1760,7 @@ async function main(): Promise<void> {
       return;
     case "verify":
       process.exitCode = await runVerifyCommand(flags, env);
+      if (process.exitCode === 0) maybeShowStarPrompt(flags, env);
       return;
     case "watch":
       process.exitCode = await runWatchCommand(flags, env);
