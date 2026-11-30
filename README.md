@@ -14,6 +14,10 @@
 
 **Verification for AI coding agents.** DiffCI tells Claude Code, Codex, Cursor (or you) which tests and checks a change affects, runs them before the push instead of letting them fail at the full CI gate afterwards, and leaves a receipt of what ran and what was skipped. MIT licensed, runs locally, never uploads your code or reports unless you configure it (it does count runs by default: [usage counting](docs/telemetry.md)), and falls back to the full suite whenever the evidence is incomplete.
 
+[![DiffCI demo video](docs/demo-video.jpg)](https://www.youtube.com/watch?v=ychCnVVRQq0)
+
+▶ [Watch the demo on YouTube](https://www.youtube.com/watch?v=ychCnVVRQq0)
+
 ```sh
 npx "@diffci.com/diffci@latest" check
 ```
@@ -45,10 +49,6 @@ DiffCI doesn't replace your CI, your test runner or your required checks. It rea
 - **When unsure, it runs everything.** When DiffCI can't tell what a change affects (a config or dependency change it can't narrow, an import it can't follow), `verify` runs the full suite and checks instead of guessing, and says why. Your CI keeps running everything unless you choose to run DiffCI's selection there yourself.
 - **Nothing to sign up for.** No account, config file or hosted service is needed. Plans and receipts are plain JSON in an open format ([change plan](docs/change-plan.md)).
 - **The agent setup is files in your repository.** To undo `diffci init`, delete what it wrote: its section of `AGENTS.md` and `CLAUDE.md`, the `diffci` entries in the MCP configs, the `diffci-verify` skill folders, the stop hooks and the pre-push hook ([what `init` writes](docs/agent-installation.md)).
-
-[![DiffCI demo video](docs/demo-video.jpg)](https://www.youtube.com/watch?v=ychCnVVRQq0)
-
-▶ [Watch the demo on YouTube](https://www.youtube.com/watch?v=ychCnVVRQq0)
 
 ## Why
 
