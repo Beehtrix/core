@@ -23,6 +23,12 @@
  * starts at the root, reads a path from the environment, its closure cannot be read or is too large, or the
  * command is not `node`/`tsx`/`bun` running one JavaScript or TypeScript file.
  *
+ * A helper the module itself defines is not a root walk for being handed the root (2026-11-30): in
+ * `sourceFiles(projectRoot)`, when `sourceFiles` uses its first parameter only as the base of `join` or
+ * `resolve` with literal segments after it (`path.join(projectRoot, "src", "app")`), what it reads is those
+ * segments, already counted as literals. DentalPresence's `check:routes` (9-145s) ran for every doc edit
+ * because `reachabilitySourceFiles(projectRoot, ...)` read as a walk of the root.
+ *
  * RESIDUAL RISK. A path assembled from parts that never appear as literals (`["s", "rc"].join("")`) is not
  * seen, as in the reference resolver. Required CI stays authoritative.
  */
@@ -50,9 +56,70 @@ const ENV_PATH = /process\.env\.\w*(?:PATH|DIR|ROOT|FILE)\b|process\.env\[/;
  * swallowed `path.join(root, "src")` across lines). Undefined when a `require` or `import()` takes a
  * computed specifier.
  */
-function scanModule(path: string, text: string): { literals: string[]; imports: string[] } | undefined {
+const JOINS = new Set(["join", "resolve"]);
+
+/** `join(base, "a", "b")` / `path.resolve(base, "a")`: the base extended by literal segments that stay below it. */
+function boundedJoinBase(node: ts.Identifier): boolean {
+  const call = node.parent;
+  if (!call || !ts.isCallExpression(call) || call.arguments[0] !== node || call.arguments.length < 2) return false;
+  const callee = call.expression;
+  const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : undefined;
+  if (!name || !JOINS.has(name)) return false;
+  return call.arguments.slice(1).every((argument) => {
+    if (!ts.isStringLiteralLike(argument)) return false;
+    const segment = posix.normalize(argument.text.replace(/\\/g, "/"));
+    return segment !== "." && !segment.startsWith("..") && !segment.startsWith("/") && !/^[A-Za-z]:/.test(segment);
+  });
+}
+
+/** Functions this module defines whose first parameter is used only as a bounded `join`/`resolve` base. */
+function rootBoundedHelpers(source: ts.SourceFile): Set<string> {
+  const helpers = new Set<string>();
+  const declared = new Map<string, number>();
+  const consider = (name: string, fn: ts.FunctionLikeDeclaration): void => {
+    declared.set(name, (declared.get(name) ?? 0) + 1);
+    const first = fn.parameters[0];
+    if (!fn.body || !first || !ts.isIdentifier(first.name)) return;
+    const parameter = first.name.text;
+    let bounded = true;
+    const visit = (node: ts.Node): void => {
+      if (!bounded) return;
+      if (ts.isIdentifier(node) && node.text === parameter
+        && !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node)
+        && !(ts.isPropertyAssignment(node.parent) && node.parent.name === node)
+        && !boundedJoinBase(node)) {
+        bounded = false;
+        return;
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(fn.body);
+    if (bounded) helpers.add(name);
+  };
+  const visit = (node: ts.Node): void => {
+    if (ts.isFunctionDeclaration(node) && node.name) consider(node.name.text, node);
+    else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer
+      && (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer))) consider(node.name.text, node.initializer);
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  // A name declared twice could be either declaration at the call: trust neither.
+  for (const [name, count] of declared) if (count > 1) helpers.delete(name);
+  return helpers;
+}
+
+/** Whether the module walks the root, not counting calls that hand the root to a bounded local helper. */
+function walksRoot(text: string, helpers: ReadonlySet<string>): boolean {
+  for (const match of text.matchAll(new RegExp(WALKS_ROOT.source, "g"))) {
+    const callee = /^([\w$]+)\s*\(/.exec(match[0])?.[1];
+    if (!callee || !helpers.has(callee)) return true;
+  }
+  return false;
+}
+
+function scanModule(path: string, text: string): { literals: string[]; imports: string[]; rootHelpers: Set<string> } | undefined {
   const kind = /\.tsx$/.test(path) ? ts.ScriptKind.TSX : /\.[cm]?ts$/.test(path) ? ts.ScriptKind.TS : /\.jsx$/.test(path) ? ts.ScriptKind.JSX : ts.ScriptKind.JS;
-  const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, false, kind);
+  const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, kind);
   const literals: string[] = [];
   const imports: string[] = [];
   let computed = false;
@@ -73,7 +140,7 @@ function scanModule(path: string, text: string): { literals: string[]; imports: 
     ts.forEachChild(node, visit);
   };
   visit(source);
-  return computed ? undefined : { literals, imports };
+  return computed ? undefined : { literals, imports, rootHelpers: rootBoundedHelpers(source) };
 }
 
 interface Reads {
@@ -130,9 +197,9 @@ function collectReads(entry: string, args: readonly string[], input: NarrowingIn
     if (text === undefined) return `${module} could not be read`;
     reads.closure.add(module);
     if (SPAWNS.test(text)) return `${module} runs another program`;
-    if (WALKS_ROOT.test(text)) return `${module} walks the repository root`;
-    if (ENV_PATH.test(text)) return `${module} reads a path from the environment`;
     const scanned = scanModule(module, text);
+    if (walksRoot(text, scanned?.rootHelpers ?? new Set())) return `${module} walks the repository root`;
+    if (ENV_PATH.test(text)) return `${module} reads a path from the environment`;
     if (!scanned) return `${module} loads a module by a computed name`;
     for (const specifier of scanned.imports) {
       // Path aliases (`@/lib/x`, `~/x`, `#x`) reach repository code this module cannot follow.

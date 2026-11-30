@@ -77,6 +77,43 @@ describe("repository-script checks", () => {
     }
   });
 
+  it("does not count handing the root to a local helper that only joins literal segments onto it", () => {
+    // DentalPresence's find-unused-pages.js (2026-11-30): check:routes ran for every doc edit.
+    const routes = [
+      "const fs = require(\"node:fs\");",
+      "const path = require(\"node:path\");",
+      "const root = path.resolve(__dirname, \"..\");",
+      "function listTree(directory) { return fs.readdirSync(directory).map((name) => path.join(directory, name)); }",
+      "function reachabilitySourceFiles(projectRoot, applicationDirectory) {",
+      "  const roots = [applicationDirectory, path.join(projectRoot, \"src\", \"lib\")];",
+      "  return [...roots.flatMap(listTree), path.join(projectRoot, \"src\", \"app\", \"page.tsx\")];",
+      "}",
+      "const sourceFiles = (projectRoot) => listTree(path.resolve(projectRoot, \"src\"));",
+      "reachabilitySourceFiles(root, path.join(root, \"src\", \"app\"));",
+      "sourceFiles(root);",
+    ].join("\n");
+    const skipped = decide("node scripts/routes.js", ["docs/guide.md", "ops/infra.json"], { "scripts/routes.js": routes });
+    assert.equal(skipped.decision, "SKIP", skipped.reason);
+    assert.equal(decide("node scripts/routes.js", ["src/lib/a.ts"], { "scripts/routes.js": routes }).decision, "RUN");
+  });
+
+  it("still counts helpers that walk, pass on or escape the root they are handed", () => {
+    const unbounded: Record<string, string> = {
+      walks: "function collectFiles(dir) { return readdirSync(dir); }\ncollectFiles(root);",
+      passesOn: "function sourceFiles(dir) { return walkTree(dir); }\nsourceFiles(root);",
+      variableSegment: "function sourceFiles(dir, name) { return readdirSync(path.join(dir, name)); }\nsourceFiles(root, \"src\");",
+      parent: "function sourceFiles(dir) { return readdirSync(path.join(dir, \"..\")); }\nsourceFiles(root);",
+      itself: "function sourceFiles(dir) { return readdirSync(path.join(dir, \".\")); }\nsourceFiles(root);",
+      imported: "import { sourceFiles } from \"./lib.mjs\";\nsourceFiles(root);",
+      twice: "function sourceFiles(dir) { return path.join(dir, \"src\"); }\nfunction other() { function sourceFiles(dir) { return readdirSync(dir); } }\nsourceFiles(root);",
+    };
+    for (const [name, text] of Object.entries(unbounded)) {
+      const check = decide("node scripts/c.mjs", ["docs/guide.md"], { "scripts/c.mjs": text, "scripts/lib.mjs": "export const sourceFiles = (d) => d;" });
+      assert.equal(check.decision, "RUN", name);
+      assert.match(check.reason, /runs for any change/, name);
+    }
+  });
+
   it("leaves other commands, hooked scripts and missing inventories alone", () => {
     assert.equal(decide("bash scripts/c.sh", ["docs/guide.md"], {}).decision, "RUN");
     const scripts = { check: "npm run arch && tsc", arch: "node scripts/arch.js", prearch: "node gen.js" };
