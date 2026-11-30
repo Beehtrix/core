@@ -35,7 +35,8 @@ test("a gate check the time limit left no room for fails the verdict instead of 
   try {
     const report = await verifyRange({ repoPath: repo, env: {}, version: "test", timeoutMs: 0, tailBytes: 4_000, baseOverride: base, headOverride: head });
     assert.equal(report.checks?.[0]?.status, "not_run");
-    assert.notEqual(report.verification, "passed", report.reason);
+    // No verdict: nothing failed, the time ran out (2026-11-30).
+    assert.equal(report.verification, "blocked", report.reason);
     assert.equal(report.safe_to_continue, false);
     assert.match(report.reason, /did not run within the 0ms time limit; tests were not run/);
     assert.equal(report.execution?.timedOut, true);
@@ -65,7 +66,7 @@ test("gate checks that use the whole time limit stop the tests instead of starti
   try {
     const report = await verifyRange({ repoPath: repo, env: {}, version: "test", timeoutMs: budgetMs, tailBytes: 4_000, baseOverride: base, headOverride: head });
     assert.equal(report.checks?.[0]?.status, "passed");
-    assert.notEqual(report.verification, "passed", report.reason);
+    assert.equal(report.verification, "blocked", report.reason);
     assert.equal(report.safe_to_continue, false);
     assert.match(report.reason, /gate checks used the whole 60000ms time limit \(\d+ms\); tests were not run/);
     assert.equal(report.execution?.timedOut, true);
@@ -83,9 +84,32 @@ test("a failed gate check that used the whole time limit is not rerun at the bas
     const report = await verifyRange({ repoPath: repo, env: {}, version: "test", timeoutMs: budgetMs, tailBytes: 4_000, baseOverride: base, headOverride: head, baselineOnFailure: true });
     assert.equal(report.checks?.[0]?.status, "failed");
     assert.deepEqual(report.checks?.[0]?.baseline, { status: "unknown", base_sha: base, reason: "the time limit ran out before the base run" });
-    assert.notEqual(report.verification, "passed", report.reason);
+    // A failure seen before the time ran out is still a failed verdict.
+    assert.equal(report.verification, "failed", report.reason);
   } finally {
     clock.cleanup();
     rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("tests that outlast the time limit without a failure are no verdict, not a failed one (2026-11-30)", async () => {
+  const { repo, base, head } = fixture(`import "../src/a.js";\nprocess.exit(0);\n`);
+  try {
+    writeFileSync(join(repo, "test", "a.test.js"), `import { test } from "node:test";\nimport { a } from "../src/a.js";\ntest("slow", async () => { await new Promise((done) => setTimeout(done, 15_000)); if (a < 0) throw new Error("a"); });\n`);
+    git(repo, "commit", "-q", "-am", "slow test");
+    const slowHead = git(repo, "rev-parse", "HEAD");
+    // Without gate checks, so the time runs out in the tests themselves (a timed-out check is the case above).
+    const report = await verifyRange({ repoPath: repo, env: {}, version: "test", timeoutMs: 6_000, tailBytes: 4_000, baseOverride: base, headOverride: slowHead, skipChecks: true });
+    assert.equal(report.execution?.timedOut, true, report.reason);
+    assert.equal(report.verification, "blocked", report.reason);
+    assert.equal(report.safe_to_continue, false);
+    assert.match(report.reason, /timed out after 6000ms/);
+    assert.notEqual(head, slowHead);
+  } finally {
+    // On Windows the timed-out test process can outlive the kill for the rest of its 15 s sleep and hold
+    // the directory open; wait it out instead of failing the test over a temporary folder.
+    for (let attempt = 0; attempt < 30; attempt++) {
+      try { rmSync(repo, { recursive: true, force: true }); break; } catch { await new Promise((done) => setTimeout(done, 1_000)); }
+    }
   }
 });

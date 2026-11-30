@@ -509,7 +509,15 @@ async function executeWithPolicy(
   const unstarted = succeeded ? unstartedNodeTests(expectedNodeTests, startedNodeTests) : [];
   const undercounted = succeeded && execution.runnerTestCount !== undefined && execution.runnerTestCount < selectedCount;
   const unexecuted = unstarted.length > 0 || undercounted;
-  const verification: VerificationStatus = !unchanged || unexecuted ? "blocked" : succeeded ? "passed" : "failed";
+  // Running out of time is no verdict (2026-11-30): a full Core run passed in 1503/1503 tests yet stopped at
+  // the 30-minute limit on a loaded machine and blocked the push as "FAILED". With no failure seen (no
+  // failing test, no failed check), a timeout, or checks that left the tests no time, is "blocked": could
+  // not verify. The pre-push hook lets that push through (DIFFCI_HOOK_STRICT=1 blocks it) and required CI
+  // still runs. A failure seen before the time ran out stays "failed".
+  const timedOutCheck = failedCheck?.status === "timed_out";
+  const failureSeen = (failedCheck !== undefined && !timedOutCheck) || preexistingChecks.length > 0 || (execution.failingTests?.length ?? 0) > 0;
+  const outOfTime = !failureSeen && (execution.timedOut || testsOutOfTime || timedOutCheck);
+  const verification: VerificationStatus = !unchanged || unexecuted || outOfTime ? "blocked" : succeeded ? "passed" : "failed";
   const finalReason = !unchanged
     ? before.baseSha !== after.baseSha
       ? "HEAD moved while verification was running; rerun DiffCI for the new snapshot"
