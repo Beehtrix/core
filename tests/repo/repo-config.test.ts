@@ -97,6 +97,20 @@ describe("repository DiffCI configuration", () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
+  it("reads selectsNoTests with its reason, and rejects an entry without one", () => {
+    const root = tmpRepo();
+    try {
+      write(root, "diffci.json", JSON.stringify({ selectsNoTests: [{ files: [".github/pins.json"], because: " read only by workflows " }] }));
+      assert.deepEqual(readRepositoryConfig(root), { selectsNoTests: [{ files: [".github/pins.json"], because: "read only by workflows" }] });
+      for (const selectsNoTests of [[{ files: [".github/pins.json"] }], [{ files: [], because: "x" }], [{ files: ["a"], because: "  " }], []]) {
+        write(root, "diffci.json", JSON.stringify({ selectsNoTests }));
+        const config = readRepositoryConfig(root);
+        assert.equal(config.selectsNoTests, undefined, JSON.stringify(selectsNoTests));
+        assert.match(config.configurationError ?? "", /selectsNoTests/, JSON.stringify(selectsNoTests));
+      }
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   it("reports a malformed inputs block as a configuration error instead of dropping entries", () => {
     // Dropping one entry would turn a declared edge into a silent skip; the error falls back instead.
     for (const inputs of [{ files: ["a"] }, [{ files: ["a"] }], [{ files: [], tests: ["b"] }], [{ files: ["a"], tests: [""] }], [null]]) {

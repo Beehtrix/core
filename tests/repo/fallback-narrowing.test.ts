@@ -409,6 +409,19 @@ describe("dependencies nothing imports (2026-11-04)", () => {
     assert.match(viaWorkflow.fallbackReasons.join("\n"), /@acme\/cli changed and no repository source imports it/);
   });
 
+  it("skips a script that names the CLI only when the repository declares it selects no tests (2026-11-30)", async () => {
+    // DentalPresence's scripts/bump-cli-pins.mjs names @diffci.com/diffci and only its bump workflow runs it.
+    const script = `// Run by .github/workflows/bump.yml\nconst PACKAGE = "@acme/cli";\nexport default PACKAGE;\n`;
+    const workflow = "on: schedule\njobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node scripts/bump-pins.mjs\n";
+    const extra = { "scripts/bump-pins.mjs": script, ".github/workflows/bump.yml": workflow };
+    const undeclared = await bump(extra);
+    assert.match(undeclared.fallbackReasons.join("\n"), /@acme\/cli changed and no repository source imports it/);
+    const declared = await bump({ ...extra, "diffci.json": JSON.stringify({ selectsNoTests: [{ files: ["scripts/bump-pins.mjs"], because: "run only by the bump workflow" }] }) });
+    assert.deepEqual(declared.fallbackReasons, []);
+    assert.deepEqual(declared.affectedTests.map((t) => t.path), ["tests/acme.test.js"]);
+    assert.ok(declared.evidence.some((e) => e.message === "scripts/bump-pins.mjs names @acme/cli but selects no tests: run only by the bump workflow (diffci.json selectsNoTests)"));
+  });
+
   it("falls back for a package with no executable, which only tooling can load", async () => {
     const impact = await bump({ "package-lock.json": lock("1.0.0", null) }, { "package-lock.json": lock("1.1.0", null) });
     assert.match(impact.fallbackReasons.join("\n"), /@acme\/cli changed and no repository source imports it/);

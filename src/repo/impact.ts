@@ -155,6 +155,10 @@ function shortestDependentPathToTest(graph: DependencyGraph, changedFilePath: st
   return { changedFile: changedFilePath, path, pathKind: "dependents" };
 }
 function collectScriptsAmong(candidates: Iterable<string>, isTestFile: IsTestFile, layout: RepositoryLayout): string[] { const result: string[] = []; for (const path of candidates) { if (isScriptFile(path, layout) && !isTestFile(path)) result.push(path); } return result.sort(); }
+/** The repository's declaration that `path` affects no tests (diffci.json selectsNoTests), if it makes one. */
+function declaredNoTests(path: string, profile: RepositoryProfile): { files: string[]; because: string } | undefined {
+  return (profile.diffciConfig?.selectsNoTests ?? []).find((entry) => entry.files.some((glob) => matchesTestGlob(path, glob)));
+}
 function makeEvidence(reason: ImpactReason, changedFile: string, message: string, affectedFile?: string, path?: ImpactEvidencePath): ImpactEvidence { return { reason, changedFile, affectedFile, message, path }; }
 
 function classifyChangedFile(file: ChangedFile, isTestFile: IsTestFile, layout: RepositoryLayout, repositoryFiles?: ReadonlySet<string>, referenceResolved: ReadonlySet<string> = new Set(), pythonSources: ReadonlySet<string> = new Set()): ChangedImpact["category"] {
@@ -872,6 +876,14 @@ export class ImpactAnalyzer {
     // fallback. A declaration whose tests match nothing is stale and falls back.
     for (const path of new Set(delta.files.flatMap(allChangePaths))) {
       const tests = this.declaredTests(path, profile, graph);
+      // A declared non-input (selectsNoTests) covers the reader gap with no tests; an `inputs` entry
+      // for the same path wins, since it names tests to run.
+      const noTests = tests === undefined ? declaredNoTests(path, profile) : undefined;
+      if (noTests) {
+        this.declaredCovered.add(path);
+        evidence.push(makeEvidence("DECLARED_INPUT", path, `${path} selects no tests: ${noTests.because} (diffci.json selectsNoTests)`));
+        continue;
+      }
       if (tests === undefined) continue;
       if (tests.length > 0) { this.declaredCovered.add(path); continue; }
       const message = `Declared input ${path} selects no tests; full validation required`;
@@ -1267,6 +1279,14 @@ export class ImpactAnalyzer {
       // and diffci-verify.yml kept the 0.3.34 bump at all 624 tests). A local action may do anything, so
       // it is still checked below.
       if (bins.includes("diffci") && (path === "diffci.config.json" || path.startsWith(".github/workflows/"))) continue;
+      // A file the repository declares affects no tests (selectsNoTests) cannot carry the package into
+      // them either: DentalPresence's scripts/bump-cli-pins.mjs names @diffci.com/diffci and only its
+      // bump workflow runs it, which kept every CLI bump at the full suite (2026-11-30).
+      const noTests = declaredNoTests(path, profile);
+      if (noTests) {
+        evidence.push(makeEvidence("DECLARED_INPUT", changedFile, `${path} names ${name} but selects no tests: ${noTests.because} (diffci.json selectsNoTests)`, path));
+        continue;
+      }
       if (isImplicitlyLoadedFile(path) || loadsWithoutNaming(path) || posix.basename(path) === "package.json") return `${path} names it and tooling loads that file`;
       if (path.startsWith(".github/")) {
         if (path.startsWith(".github/actions/") || (/^\.github\/workflows\//.test(path) && workflowFeedsTests(content, named, scripts))) return `${path} runs it before tests`;

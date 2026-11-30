@@ -639,6 +639,36 @@ describe("declared inputs (2026-11-05)", () => {
     assert.strictEqual(result.fallbackRequired, false, result.fallbackReasons.join("; "));
     assert.deepStrictEqual(selected(result), ["src/db/query.test.ts", "src/ui/button.test.ts"]);
   });
+
+  describe("selectsNoTests (2026-11-30)", () => {
+    const pin = [{ files: [".github/diffci-release.json"], because: "read only by CI workflows" }];
+    const noTests = (entries: Array<{ files: string[]; because: string }>, inputs?: Array<{ files: string[]; tests: string[] }>): RepositoryProfile =>
+      ({ ...makeProfile(), diffciConfig: { selectsNoTests: entries, ...(inputs ? { inputs } : {}) } });
+
+    it("covers an otherwise unknown file with no tests, and says why", () => {
+      const delta = makeDelta("base", "head", [{ path: ".github/diffci-release.json", changeType: "modified" }], {}, { modified: 1 });
+      assert.strictEqual(analyzer.analyze(delta, makeDependencyGraphResult(graph), makeProfile()).fallbackRequired, true, "undeclared, it is unknown");
+      const result = analyzer.analyze(delta, makeDependencyGraphResult(graph), noTests(pin));
+      assert.strictEqual(result.fallbackRequired, false, result.fallbackReasons.join("; "));
+      assert.deepStrictEqual(selected(result), []);
+      assert.ok(result.evidence.some((e) => e.message === ".github/diffci-release.json selects no tests: read only by CI workflows (diffci.json selectsNoTests)"));
+    });
+
+    it("never stops a source file from selecting its dependents", () => {
+      const delta = makeDelta("base", "head", [{ path: "src/ui/button.ts", changeType: "modified" }], {}, { modified: 1 });
+      const result = analyzer.analyze(delta, makeDependencyGraphResult(graph), noTests([{ files: ["src/**"], because: "wrong" }]));
+      assert.deepStrictEqual(selected(result), ["src/ui/button.test.ts"]);
+    });
+
+    it("keeps lockfiles global and lets an inputs entry for the same path win", () => {
+      const lock = makeDelta("base", "head", [{ path: "package-lock.json", changeType: "modified" }],
+        { lockfileChanged: true, signalPaths: { lockfile: ["package-lock.json"] } }, { modified: 1 });
+      assert.strictEqual(analyzer.analyze(lock, makeDependencyGraphResult(graph), noTests([{ files: ["package-lock.json"], because: "x" }])).fallbackRequired, true);
+      const delta = makeDelta("base", "head", [{ path: "fixtures/users.csv", changeType: "modified" }], {}, { modified: 1 });
+      const both = analyzer.analyze(delta, makeDependencyGraphResult(graph), noTests([{ files: ["fixtures/**"], because: "x" }], dbInputs));
+      assert.deepStrictEqual(selected(both), ["src/db/client.test.ts", "src/db/query.test.ts"]);
+    });
+  });
 });
 
 describe("lockfiles in impact analysis (issue #97)", () => {

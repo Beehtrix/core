@@ -49,6 +49,7 @@
     "NOTICE",
     "README.md",
     "context7.json",
+    "diffci.json",
     "docs/release-boundary.md",
     "docs/research/2026-11-10-rust-glob-replay.md",
     "docs/research/2026-11-10-rust-glob-replay.json",

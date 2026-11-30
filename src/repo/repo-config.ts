@@ -34,11 +34,25 @@ export interface DeclaredInput {
   tests: string[];
 }
 
+/**
+ * A declared non-input (2026-11-30): a changed path matching `files` selects no tests, for the reason
+ * `because` states. For files nothing in the test suite reads, whose only readers DiffCI cannot map to
+ * tests (a workflow reading a release pin, say), which would otherwise be "Unknown changed file" and a
+ * full run. It covers only that reader gap: source files still select their dependents, and the global
+ * rules for workflows, configuration and lockfiles still apply.
+ */
+export interface DeclaredNoTestInput {
+  files: string[];
+  because: string;
+}
+
 export interface DiffCiRepositoryConfig {
   /** Globs for tests that must be selected on every analysed change, regardless of reachability. */
   alwaysRunTests?: string[];
   /** Edges the repository declares about itself; see DeclaredInput and ImpactAnalyzer.declaredTests. */
   inputs?: DeclaredInput[];
+  /** Paths the repository declares affect no tests, each with its reason; see DeclaredNoTestInput. */
+  selectsNoTests?: DeclaredNoTestInput[];
   /** Explicitly limit Go selection to the root module's `go test ./...` universe. */
   go?: { scope: "root-module" };
   /** One package's default Vitest suite; paths are relative to the repository/package respectively. */
@@ -91,12 +105,20 @@ function parseConfig(raw: unknown): DiffCiRepositoryConfig {
   const inputs = record.inputs;
   const validInputs = Array.isArray(inputs) && inputs.every((entry: unknown) => entry !== null && typeof entry === "object"
     && globs((entry as Record<string, unknown>).files) && globs((entry as Record<string, unknown>).tests));
+  // Malformed is an error, as for `inputs`. A reason is required: the declaration is a claim about the
+  // repository that only it can make, so the plan shows it.
+  const noTests = record.selectsNoTests;
+  const validNoTests = Array.isArray(noTests) && noTests.length > 0 && noTests.every((entry: unknown) => entry !== null && typeof entry === "object"
+    && globs((entry as Record<string, unknown>).files) && typeof (entry as Record<string, unknown>).because === "string"
+    && ((entry as Record<string, unknown>).because as string).trim().length > 0);
   // Malformed is an error, as for `inputs`: a repository that wrote a declaration expects it to apply.
   const registries = record.dispatchRegistries;
   const validRegistries = Array.isArray(registries) && registries.length > 0 && registries.every((entry: unknown) => entry !== null && typeof entry === "object"
     && safePath((entry as Record<string, unknown>).module) && typeof (entry as Record<string, unknown>).export === "string"
     && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test((entry as Record<string, unknown>).export as string));
   return {
+    ...(validNoTests ? { selectsNoTests: (noTests as DeclaredNoTestInput[]).map(({ files, because }) => ({ files: [...files], because: because.trim() })) }
+      : noTests !== undefined ? { configurationError: "Invalid selectsNoTests: each entry needs a non-empty files glob list and a because reason" } : {}),
     ...(validRegistries ? { dispatchRegistries: (registries as { module: string; export: string }[]).map((entry) => ({ module: entry.module, export: entry.export })) }
       : registries !== undefined ? { configurationError: "Invalid dispatchRegistries: each entry needs a repository-relative module path and an export name" } : {}),
     ...(alwaysRunTests && alwaysRunTests.length > 0 ? { alwaysRunTests } : {}),
@@ -119,7 +141,7 @@ export function readRepositoryConfig(repoPath: string, packageJson?: Record<stri
   const dedicated = readJsonFile(join(repoPath, "diffci.json"));
   if (dedicated) {
     const parsed = parseConfig(dedicated);
-    if (parsed.alwaysRunTests || parsed.inputs || parsed.go || parsed.vue || parsed.maven || parsed.computedImports || parsed.dispatchRegistries || parsed.configurationError) return parsed;
+    if (parsed.alwaysRunTests || parsed.inputs || parsed.go || parsed.vue || parsed.maven || parsed.computedImports || parsed.dispatchRegistries || parsed.selectsNoTests || parsed.configurationError) return parsed;
   }
   const pkg = packageJson ?? readJsonFile(join(repoPath, "package.json"));
   return parseConfig(pkg?.diffci);

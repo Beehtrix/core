@@ -522,6 +522,18 @@ When a changed file matches `files`, every test matching `tests` is selected, wi
 
 Some changes still run the full suite whatever `inputs` says, because they change how every test runs: test-runner and tool configuration, `package.json` and workspace manifests, lockfiles and CI workflows. So does a declaration whose `tests` match no test file, and so does any edit to `diffci.json` itself, so a change cannot narrow its own selection.
 
+A file no test reads at all, whose only readers DiffCI cannot map to tests (a workflow that reads a release pin, say), can be declared with the reason it affects no tests:
+
+```json
+{
+  "selectsNoTests": [
+    { "files": [".github/diffci-release.json"], "because": "read only by CI workflows to pick the DiffCI CLI version" }
+  ]
+}
+```
+
+A matching change then selects nothing on its own account, and the plan shows the reason. A declared file also stops counting as a way a changed dependency reaches the tests: a CLI dependency that only a declared bump script names no longer runs the full suite when it changes. It covers the same gaps as `inputs` and nothing more: a source file still selects the tests that import it, the full-suite rules above still apply, and an `inputs` entry for the same path wins. Use it only when the claim is true; a file a workflow uses to decide how tests run (`.nvmrc`, a test matrix) does affect them.
+
 ## More commands
 
 `diffci --help` lists every command. This section covers four that aren't explained elsewhere: [`verify-workflow`](#verify-workflow-check-how-the-diffci-job-could-affect-ci), [`pilot-packet`](#pilot-packet-a-shareable-compatibility-packet), [`validate-specs`](#validate-specs-block-specifications-that-change-the-same-target) and [`telemetry`](#telemetry-choose-what-usage-counting-sends).
@@ -691,6 +703,7 @@ _The named `Tool configuration changed` reasons, including the Mocha fallback, w
 | `Deleted source/asset … not present in HEAD dependency graph; legacy dependents cannot be determined` | Delete `src/legacy.css` while an unchanged `src/app.tsx` still imports it, or while a workflow step names it (renamed or deleted files whose importers all changed are narrowed) | Yes: declare it in `inputs` |
 | `Declared input … selects no tests; full validation required` | `inputs` names the changed file, but its `tests` globs match no test file | Fix: point `tests` at existing tests |
 | `Invalid inputs: each entry needs non-empty files and tests glob lists` | `"inputs": [{ "files": ["fixtures/**"] }]` | Fix: give every entry `files` and `tests` |
+| `Invalid selectsNoTests: each entry needs a non-empty files glob list and a because reason` | `"selectsNoTests": [{ "files": [".github/pins.json"] }]` | Fix: give every entry `files` and a `because` reason |
 | `Invalid computedImports: the only supported value is follow-path-literals` | `"computedImports": "trust"` | Fix: use `"follow-path-literals"` or remove the key |
 | `Invalid dispatchRegistries: each entry needs a repository-relative module path and an export name` | `"dispatchRegistries": [{ "module": "../worker.mjs" }]` | Fix: give every entry a repository-relative `module` and an `export` identifier |
 | `Invalid importer TypeScript configuration: …` | Break the JSON in `tsconfig.json`. A `tsconfig.json` in a nested package that is not a workspace member, and whose stated paths stay inside it, decides only changes that reach that package, such as an E2E app whose config extends a generated `.nuxt/tsconfig.json` | No |

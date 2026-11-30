@@ -1,0 +1,5 @@
+{
+  "inputs": [
+    { "files": ["action.yml"], "tests": ["tests/action-metadata.test.ts", "tests/cli-workflow-templates.test.ts"] }
+  ]
+}
