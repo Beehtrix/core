@@ -11,6 +11,7 @@
 [![GitLab CI/CD Catalog](https://img.shields.io/badge/GitLab%20CI%2FCD%20Catalog-diffci-FC6D26?logo=gitlab)](https://gitlab.com/explore/catalog/diffci/diffci)
 [![mcptry](https://mcptry.com/badge/io.github.DiffCI/diffci)](https://mcptry.com/servers/io.github.DiffCI/diffci)
 [![Sponsor](https://img.shields.io/badge/sponsor-DiffCI-ea4aaa?logo=githubsponsors)](https://github.com/sponsors/DiffCI)
+[![CI time saved by DiffCI](https://img.shields.io/endpoint?url=https%3A%2F%2Fdiffci.com%2Fbadges%2Fci-time-saved.json)](https://diffci.com/case-studies/dogfood-record#ci-time-saved)
 
 **Verification for AI coding agents.** DiffCI tells Claude Code, Codex, Cursor (or you) which tests and checks a change affects, runs them before the push instead of letting them fail at the full CI gate afterwards, and leaves a receipt of what ran and what was skipped. MIT licensed, runs locally, never uploads your code or reports unless you configure it (it does count runs by default: [usage counting](docs/telemetry.md)), and falls back to the full suite whenever the evidence is incomplete.
 
@@ -23,6 +24,8 @@ npx "@diffci.com/diffci@latest" check
 ```
 
 Run it in any Git checkout with Node.js 22.5+. [What the output means](docs/using-diffci.md).
+
+This repository's own CI runs only the tests DiffCI selects, with the full suite every night as the safety net. The badge above is the test-step runner time DiffCI has saved on Core and DiffCI.com since November 28, net of DiffCI's own planning and recomputed daily ([how it's measured](https://diffci.com/case-studies/dogfood-record#ci-time-saved)).
 
 If DiffCI saves you CI time, a ⭐ helps others find it.
 
@@ -182,7 +185,7 @@ Each study is a replay on real repositories, with its method, raw data and limit
 
 | Study | Result |
 |---|---|
-| [Dogfood record](https://diffci.com/case-studies/dogfood-record) | Two months on our own two repositories in observe mode: 210 of 440 commits narrowed to 1.9–4.7% of the test files; 1 of 142 skip decisions checked against full CI missed a failing test (a test that reads source as text; only 3 of those commits went red; DentalPresence's D1 route tests were not in those runs) |
+| [Dogfood record](https://diffci.com/case-studies/dogfood-record) | CI time saved since Core and DiffCI.com started running DiffCI's selection on 2026-11-28 (updated daily). Before that, two months on our own two repositories in observe mode: 210 of 440 commits narrowed to 1.9–4.7% of the test files; 1 of 142 skip decisions checked against full CI missed a failing test (a test that reads source as text; only 3 of those commits went red; DentalPresence's D1 route tests were not in those runs) |
 | [Agent breakage replay](https://diffci.com/case-studies/agent-breakage-replay) | Every red CI commit in two agent-built repositories: 32 of 38 introduced breakages caught before push; about 70% of red commits only inherited a broken main |
 | [LobeHub vs a Vitest planner](https://diffci.com/case-studies/lobehub) | 40 commits against the maintainers' own affected-test planner: same share of tests, no planner-picked test missed, 15 of 18 introduced failures caught before push |
 | [Paperclip red builds](https://diffci.com/case-studies/paperclip) | 74 red PR builds classified job by job: 12 failed only on the PR's own pre-push checks (11 agent-written), about 15% of red runs |
