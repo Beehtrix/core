@@ -122,7 +122,8 @@ function jobName(job: JobSummary): string {
 }
 
 export function isAggregateJob(job: JobSummary): boolean {
-  const name = jobName(job).replace(/[()]/g, "").trim();
+  // A matrix suffix ("gate (ubuntu-24.04)", storytold/vectorcraft 2026-11-30) is not part of the job's role.
+  const name = jobName(job).replace(/\s*\([^()]*\)$/, "").replace(/[()]/g, "").trim();
   return AGGREGATE_JOB.test(name) || AGGREGATE_SUFFIX.test(name) || GATE_JOB.test(name);
 }
 

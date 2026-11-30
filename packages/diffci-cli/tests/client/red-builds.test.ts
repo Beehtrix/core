@@ -69,6 +69,9 @@ describe("bucketJob", () => {
   it("treats PR Gate and CI Gate as gate jobs, not CI-only failures", () => {
     for (const name of ["PR Gate", "CI Gate", "CI / CI-Gate", "merge gate"]) assert.ok(isAggregateJob(job(1, name)), name);
     assert.ok(!isAggregateJob(job(1, "Gatekeeper tests")));
+    // Matrix aggregate jobs (storytold/vectorcraft): the suffix is not part of the name.
+    assert.ok(isAggregateJob(job(1, "gate / gate (ubuntu-24.04)")));
+    assert.ok(!isAggregateJob(job(1, "gate / test 1/6 (ubuntu-24.04)")));
   });
 
   it("honours overriding patterns", () => {
