@@ -3,7 +3,38 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, sym
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
-import { canHandOffNox, readPythonSessionFile, withSessionEnvironment } from "../../src/client/python-session-files.js";
+import { canHandOffNox, pythonSetupInputReader, readPythonSessionFile, withSessionEnvironment } from "../../src/client/python-session-files.js";
+
+test("setup discovery reads only bounded uv configuration and treats local packages as opaque", (t) => {
+  const repo = mkdtempSync(join(tmpdir(), "diffci-setup-inputs-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const read = pythonSetupInputReader(repo);
+  for (const name of ["pip", "pip.py", "ruff", "pyproject.toml", "uv.toml"]) {
+    assert.equal(read(name), undefined, name);
+  }
+  mkdirSync(join(repo, "ruff"));
+  writeFileSync(join(repo, "pip.py"), "# local module\n");
+  assert.equal(read("ruff"), null);
+  assert.equal(read("pip.py"), null);
+  for (const name of ["../uv.toml", "/pyproject.toml", "pip/../../setup.py", "pip\\setup.py"]) assert.equal(read(name), null, name);
+
+  const project = '[project]\nname = "sample"\n';
+  writeFileSync(join(repo, "pyproject.toml"), project);
+  assert.equal(read("pyproject.toml"), project);
+  writeFileSync(join(repo, "uv.toml"), " ".repeat(64 * 1024 + 1));
+  assert.equal(read("uv.toml"), null);
+  writeFileSync(join(repo, "MyPy"), "");
+  assert.equal(pythonSetupInputReader(repo)("mypy"), null);
+  writeFileSync(join(repo, "pip.abi3.so"), "");
+  assert.equal(pythonSetupInputReader(repo)("pip"), null);
+  if (process.platform !== "win32") {
+    rmSync(join(repo, "uv.toml"));
+    symlinkSync("pyproject.toml", join(repo, "uv.toml"));
+    symlinkSync("absent", join(repo, "nox"));
+    assert.equal(read("uv.toml"), null);
+    assert.equal(read("nox"), null);
+  }
+});
 
 test("session discovery reads bounded regular files and declines runner overrides", (t) => {
   const repo = mkdtempSync(join(tmpdir(), "diffci-session-inputs-"));

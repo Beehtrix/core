@@ -180,6 +180,7 @@
     "src/planner/path-baseline.ts",
     "src/planner/pipeline-steps.ts",
     "src/planner/python-checks.ts",
+    "src/planner/python-session-setup.ts",
     "src/planner/planner.ts",
     "src/planner/rust-command.ts",
     "src/planner/script-reads.ts",

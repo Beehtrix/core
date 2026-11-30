@@ -25,6 +25,26 @@ function absent(path: string): boolean {
   try { return lstatSync(path, { throwIfNoEntry: false }) === undefined; } catch { return false; }
 }
 
+/** Look up root entries without following installer targets. Git checkouts can run on
+ * case-insensitive hosts, so a differently cased name also makes the input ambiguous. */
+export function pythonSetupInputReader(repoPath: string): (name: string) => string | null | undefined {
+  let ambiguous: Set<string> | undefined;
+  return (name) => {
+    if (!/^[a-z][a-z0-9.-]*$/.test(name)) return null;
+    if (!ambiguous) {
+      try {
+        const names = readdirSync(repoPath);
+        ambiguous = new Set(names.filter((entry) => entry !== entry.toLowerCase()).map((entry) => entry.toLowerCase()));
+        if (names.some((entry) => /^pip(?:\.[^/]+)?\.(?:so|pyd)$/i.test(entry))) ambiguous.add("pip");
+      } catch { return null; }
+    }
+    if (ambiguous.has(name)) return null;
+    const path = join(repoPath, name);
+    if (name === "uv.toml" || name === "pyproject.toml") return readInput(path);
+    return absent(path) ? undefined : null;
+  };
+}
+
 function pathIsUnambiguous(repoPath: string, env: NodeJS.ProcessEnv): boolean {
   if (process.platform !== "win32") return env.PATH !== undefined && env.PATH.split(":").every(isAbsolute);
 

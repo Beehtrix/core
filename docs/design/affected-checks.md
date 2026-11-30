@@ -133,12 +133,31 @@ command when every selected name resolves and every command in its body is under
   its session runs on any change. Even isolated checks run on ignore-file changes and when Git cannot
   rule out symlinked inputs.
 
-An `actions/checkout` step with a major tag or full commit SHA and no inputs, or another supported
-session, may precede the command. Setup actions and install steps can change the runner environment
-or generate a different configuration. Even checkout with `fetch-depth` or a tag such as `v4.2.2`
-currently leaves the session to CI.
+A job on a literal GitHub-hosted Ubuntu, macOS or Windows runner can check out the current revision,
+set up Python tools and then run a supported session. DiffCI reads the steps in order. It runs only
+the named session, using tools already installed locally. Hosted CI still performs its own setup
+and checks the versions it installed.
 
-The synthetic fixtures model the named invocations in two public workflows. Both real jobs stay in CI.
+| Preceding step | Supported forms |
+| --- | --- |
+| `actions/checkout` | No inputs, or literal `fetch-depth` and `persist-credentials`. An empty `ref` selects the default revision. A different ref, repository, path or sparse checkout leaves the session to CI. |
+| `actions/setup-python` | A single string `python-version` such as `'3.12'` or `'3.12.1'`, optionally with `cache: pip`. Quote a two-part version so YAML preserves its digits. |
+| `astral-sh/setup-uv` | An explicit three-part version such as `'0.12.22'`, optionally with a Boolean `enable-cache`. |
+| Install tools | `pip install`, `python -m pip install` and `uv pip install --system` with bare names from `tox`, `tox-uv`, `nox`, `black`, `ruff`, `mypy`, `pyright`, `basedpyright` and `pyrefly`. `uv tool install` takes one name. Both pip forms also accept `--upgrade pip`. Every line in a multiline installer step must qualify or be a whole-line `#` comment. |
+
+Setup actions accept major or three-part release tags and the recorded commit pins for checkout v4.4.0,
+setup-python v5.6.0 and setup-uv v5.4.2. The earlier checkout-only form still accepts an input-free
+major tag or full SHA. An unknown step keeps subsequent sessions in that job with CI.
+
+Installers must run unconditionally at the repository root in the default shell. Requirements files,
+extras, local packages or pip modules, custom actions, expressions and other options leave the
+session to CI. For `uv pip`, DiffCI also needs to rule out project-specific uv settings: `uv.toml`
+may contain only comments, and `pyproject.toml` may mention uv in values such as a description or
+dependency but not as a key or table name.
+An installer package name does not add a supported tool to a session body.
+
+With a static session body, the synthetic fixtures for both workflows now contribute their named check.
+The two real projects still have configuration outside that subset.
 
 - mykrok's `misc` job sets up Python and installs `tox tox-uv` before `tox -e lint,type`.
   Its selected environments also install the project's `.[devel]` dependencies.

@@ -214,21 +214,90 @@ describe("tox and nox workflow checks", () => {
   const run = (line: string, config: Record<string, string> = files) =>
     discoverPythonChecks(workflow("jobs:\n  checks:\n    steps:\n      - run: " + line), reader(config));
 
-  it("leaves sessions to CI when their workflow sets up Python and installs tools", () => {
-    for (const [command, install] of [
-      ["tox -e lint,type", "pip install tox tox-uv"],
-      ["nox -s lint", "python -m pip install --upgrade pip\n          pip install black nox"],
-    ]) {
-      const checkout = "jobs:\n  checks:\n    steps:\n      - uses: actions/checkout@v4";
-      const setup = "      - uses: actions/setup-python@v5\n        with:\n          python-version: '3.12'";
-      const installStep = "      - run: |\n          " + install;
-      const session = "      - run: " + command;
-      for (const steps of [[setup], [installStep], [setup, installStep]]) {
-        const text = [checkout, ...steps, session].join("\n");
-        assert.deepEqual(discoverPythonChecks(workflow(text), reader(files)), []);
-      }
-      assert.deepEqual(discoverPythonChecks(workflow(checkout + "\n" + session), reader(files)).map((c) => c.command), [command]);
+  const afterSetup = (steps: string[], command = "nox -s lint", configs = files,
+    inputs: Record<string, string | null> = {}, runner = "ubuntu-latest") => {
+    const text = ["jobs:", "  checks:", "    runs-on: " + runner, "    steps:",
+      ...[...steps, "- run: " + command].map((step) => "      " + step)].join("\n");
+    return discoverPythonChecks(workflow(text), reader(configs), reader(configs), (path) => inputs[path]).map((c) => c.command);
+  };
+  const checkout = "- uses: actions/checkout@v4";
+  const setupPython = ["- uses: actions/setup-python@v5", "  with:", "    python-version: '3.12'"];
+  const mykrok = [checkout, ...setupPython, "- run: pip install tox tox-uv"];
+  const google = ["- uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+    "- uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065", "  with:", "    python-version: '3.13'",
+    "- run: |", "    python -m pip install --upgrade pip", "    pip install black nox"];
+
+  it("plans the named session after the mykrok and Google setup sequences", () => {
+    assert.deepEqual(afterSetup(mykrok, "tox -e lint,type"), ["tox -e lint,type"]);
+    assert.deepEqual(afterSetup(google), ["nox -s lint"]);
+    assert.deepEqual(afterSetup(mykrok, "tox -e lint,type", { ...files, "tox.ini": tox.replace("skip_install = true", "deps = .[devel]") }), []);
+    assert.deepEqual(afterSetup(google, "nox -s lint", { ...files, "noxfile.py": nox.replace(/    session\.run\(.+/, "    run_formatter(session)") }), []);
+  });
+
+  it("accepts literal checkout, interpreter, uv and installer forms", () => {
+    for (const steps of [
+      ["- uses: actions/checkout@v4.2.2", "  with:", "    fetch-depth: 0", "    persist-credentials: 'false'", "    ref: ''"],
+      [checkout, ...setupPython, "    cache: pip", "- run: python -m pip install ruff mypy"],
+      [checkout, "- uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86", "  with:", "    version: '0.12.22'", "    enable-cache: false", "- run: uv tool install nox"],
+      [checkout, "- run: uv pip install --system mypy ruff"],
+      [checkout, "- run: pip install --upgrade pip", "- run: pip install nox"],
+      [checkout, "- run: |", "    # Tools for the lint session", "    pip install nox", "    #pip install ruff"],
+    ]) assert.deepEqual(afterSetup(steps), ["nox -s lint"], steps.join("\n"));
+    assert.deepEqual(afterSetup([checkout, "- run: |", "    # only a comment"]), []);
+    assert.deepEqual(afterSetup([checkout, "- run: |", "    pip install nox # tools"]), []);
+  });
+
+  it("keeps changed sources, unknown setup and mixed run blocks with CI", () => {
+    for (const steps of [
+      ["- uses: actions/checkout@v4.2.2", "  with:", "    ref: main"],
+      [checkout, "  with:", "    path: other"], [checkout, "  with:", "    repository: other/project"],
+      [checkout, "  with:", "    sparse-checkout: src"], [checkout, "  with:", "    fetch-depth: -1"],
+      ["- uses: actions/setup-python@main"], ["- uses: tools/setup-python@v5"],
+      ["- uses: actions/setup-python@v5", "  with:", "    python-version-file: .python-version"],
+      [...setupPython, "    architecture: arm64"], [...setupPython, "  if: github.ref"],
+      ["- uses: actions/setup-python@v5", "  with:", "    python-version: '${{ matrix.python }}'"],
+      ["- uses: astral-sh/setup-uv@v5", "  with:", "    version: latest"],
+      ["- run: pip install -r requirements.txt"], ["- run: pip install -e ."], ["- run: pip install nox[uv]"],
+      ["- run: pip install nox unknown"], ["- run: uv tool install nox ruff"], ["- run: uv pip install ruff"],
+      ["- run: pip install --upgrade nox"], ["- run: pip install ruff && pip install mypy"],
+      ["- run: pip install nox", "  working-directory: other"], ["- run: pip install nox", "  shell: custom"],
+      ["- run: pip install nox", "  env: {MODE: custom}"], ["- run: pip install nox", "  continue-on-error: true"],
+      ["- run: |", "    pip install nox", "    prepare"], ["- run: pip install nox", "- uses: elsewhere/setup@v1"],
+      ["- run: prepare", ...google],
+    ]) assert.deepEqual(afterSetup([checkout, ...steps]), [], steps.join("\n"));
+    assert.deepEqual(afterSetup([...setupPython, "- run: pip install nox"]), []);
+    for (const runner of ["self-hosted", "'${{ inputs.runner }}'", "[self-hosted, linux]"]) {
+      assert.deepEqual(afterSetup(google, "nox -s lint", files, {}, runner), []);
     }
+    assert.deepEqual(afterSetup(["- run: prepare", ...google, "- run: nox -s lint"], "uv run mypy src"), ["uv run mypy src"]);
+  });
+
+  it("requires evidence about local installer inputs", () => {
+    for (const name of ["nox", "pip.py"]) assert.deepEqual(afterSetup(google, "nox -s lint", files, { [name]: null }), []);
+    const uv = [checkout, "- run: uv pip install --system nox"];
+    assert.deepEqual(afterSetup(uv, "nox -s lint", files, { "uv.toml": "# local comment\n" }), ["nox -s lint"]);
+    assert.deepEqual(afterSetup(uv, "nox -s lint", files, { "uv.toml": "offline = true" }), []);
+    assert.deepEqual(afterSetup(uv, "nox -s lint", files, { "pyproject.toml": null }), []);
+    for (const project of [
+      '[project]\nname = "sample"\ndescription = "Linted with uv, ruff and nox"\ndependencies = ["uv>=0.5"]\n',
+      '[project]\nname = "uv-plugin"\nkeywords = ["uv", "tox"]\n\n[tool.ruff]\nline-length = 100\n',
+    ]) assert.deepEqual(afterSetup(uv, "nox -s lint", files, { "pyproject.toml": project }), ["nox -s lint"], project);
+    for (const project of [
+      "[tool.uv]\nindex-url = 'x'\n", "[ tool . uv . pip ]\nonly-binary = [':all:']\n", "[[tool.uv.index]]\nurl = 'x'\n",
+      "[tool]\nuv = { index-url = 'x' }\n", "[tool]\nuv.index-url = 'x'\n", "tool.uv.index-url = 'x'\n",
+      "tool . 'uv' . index-url = 'x'\n", "tool = { uv = { index-url = 'x' } }\n", 'tool = { ruff = {}, "uv" = {} }\n',
+      "[tool]\nu\\u0076 = {}\n",
+    ]) assert.deepEqual(afterSetup(uv, "nox -s lint", files, { "pyproject.toml": project }), [], project);
+    const steps = "jobs:\n  checks:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: pip install nox\n      - run: nox -s lint";
+    assert.deepEqual(discoverPythonChecks(workflow(steps), reader(files)), []);
+  });
+
+  it("preserves existing checkout-only pins without extending them to new setup sequences", () => {
+    const unverified = "- uses: actions/checkout@" + "a".repeat(40);
+    assert.deepEqual(afterSetup([unverified]), ["nox -s lint"]);
+    assert.deepEqual(afterSetup([unverified, ...setupPython]), []);
+    assert.deepEqual(afterSetup(["- run: pip install nox", unverified]), []);
+    assert.deepEqual(afterSetup([checkout, ...setupPython, "- run: nox -s lint"], "tox -e lint,type"), ["nox -s lint", "tox -e lint,type"]);
   });
 
   it("keeps the regular workflow's session when a linked workflow declares the same command", () => {

@@ -5,7 +5,7 @@ import { narrowGateChecks, type ChangedPath } from "@diffci.com/core/planner/che
 import { discoverGateChecks, workflowGateScripts, type GateCheckKind } from "@diffci.com/core/planner/pipeline-steps";
 import { discoverPythonChecks, narrowPythonChecks, type WorkflowFile } from "@diffci.com/core/planner/python-checks";
 import type { CheckBaseline } from "./failure-baseline.js";
-import { isPythonSession, readPythonSessionFile, withSessionEnvironment } from "./python-session-files.js";
+import { isPythonSession, pythonSetupInputReader, readPythonSessionFile, withSessionEnvironment } from "./python-session-files.js";
 import { measureCommand } from "./verify-savings.js";
 
 /** One leaf of the repository's gate (`npm run check`), as an agent or verify runs it. */
@@ -153,11 +153,12 @@ function packageChecks(repoPath: string, change: CheckChange | undefined, option
  */
 function pythonChecks(repoPath: string, change: CheckChange | undefined): PlannedCheck[] {
   const read = (file: string) => readRepositoryFile(repoPath, file);
-  // The package's previous Core pin uses only the Makefile reader and discovers no sessions.
-  const discover: (files: WorkflowFile[], readFile: typeof read, readSession: typeof read) => ReturnType<typeof discoverPythonChecks> = discoverPythonChecks;
+  // The released Core pin ignores the extra setup reader and retains its own session rules.
+  const discover: (files: WorkflowFile[], readFile: typeof read, readSession: typeof read,
+    readSetup: (file: string) => string | null | undefined) => ReturnType<typeof discoverPythonChecks> = discoverPythonChecks;
   // Exclude linked session declarations before Core keeps the first occurrence of each command.
   const files = workflowFiles(repoPath).map((file) => ({ ...file, canDeclareSessions: regularWorkflow(repoPath, file.path) }));
-  let checks = discover(files, read, (file) => readPythonSessionFile(repoPath, file));
+  let checks = discover(files, read, (file) => readPythonSessionFile(repoPath, file), pythonSetupInputReader(repoPath));
   if (checks.length === 0) return [];
   if (change) {
     // Older Core releases accept only the first two arguments and discover no sessions.

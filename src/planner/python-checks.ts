@@ -39,6 +39,7 @@ import { parse } from "yaml";
 import type { ChangedPath } from "./check-narrowing.js";
 import { noxCheckCommands } from "./nox-sessions.js";
 import type { GateCheck } from "./pipeline-steps.js";
+import { sessionInstallBlock, sessionSetupAction } from "./python-session-setup.js";
 import { toxCheckCommands } from "./tox-environments.js";
 
 export interface PythonCheck extends GateCheck {
@@ -250,9 +251,10 @@ function sessionCheck(line: string, workflowPath: string, read: (path: string) =
 
 type ReadText = (path: string) => string | undefined;
 
-/** Discover checks in workflow order. The CLI supplies a separate reader for session configuration
- * so its file and environment checks do not change how Makefiles and their scripts are read. */
-export function discoverPythonChecks(workflows: readonly WorkflowFile[], read: ReadText, readSession: ReadText = read): PythonCheck[] {
+/** The optional setup reader distinguishes absent paths (undefined) from directories and
+ * unreadable entries (null). Without that evidence, installer steps stay with CI. */
+export function discoverPythonChecks(workflows: readonly WorkflowFile[], read: ReadText, readSession: ReadText = read,
+  readSetup?: (file: string) => string | null | undefined): PythonCheck[] {
   const checks: PythonCheck[] = [];
   const seen = new Set<string>();
   for (const workflow of workflows) {
@@ -266,34 +268,47 @@ export function discoverPythonChecks(workflows: readonly WorkflowFile[], read: R
       const plainSessionJob = workflow.canDeclareSessions !== false && condition === undefined && doc.env === undefined && !("env" in job)
         && !("container" in job) && !("services" in job) && !("strategy" in job) && !("continue-on-error" in job)
         && defaults?.run?.shell === undefined && doc.defaults?.run?.shell === undefined;
-      let unknownSessionContext = false;
+      const runner = (job as { "runs-on"?: unknown })["runs-on"];
+      const standardSetupJob = plainSessionJob && !("environment" in job) && typeof runner === "string"
+        && /^(?:ubuntu-(?:latest|\d{2}\.04)|windows-(?:latest|\d{4})|macos-(?:latest|\d+))$/.test(runner);
+      // Existing input-free checkout pins can precede a session. A job that also uses
+      // setup needs a known action release at every step, including earlier checkouts.
+      let plainContext = plainSessionJob;
+      let setupContext = standardSetupJob;
+      let checkedOut = false;
       for (const step of steps) {
         const { run, if: stepCondition, env, shell, uses, with: inputs, "continue-on-error": optional } = (step ?? {}) as {
           run?: unknown; if?: unknown; env?: unknown; shell?: unknown; uses?: unknown; with?: unknown; "continue-on-error"?: unknown;
         };
         if (disabled(stepCondition)) continue;
         // An action can change the checkout, runner defaults or environment for later steps.
-        if (uses !== undefined && !(typeof uses === "string" && /^actions\/checkout@(?:v\d+|[a-f0-9]{40})$/.test(uses)
-          && inputs === undefined && env === undefined && stepCondition === undefined && optional === undefined)) unknownSessionContext = true;
-        if (typeof run !== "string") continue;
-        const canReadSession = !unknownSessionContext && plainSessionJob && stepCondition === undefined
-          && uses === undefined && env === undefined && shell === undefined && optional === undefined;
-        // A preceding script could have generated configuration or updated the runner environment.
-        // Only a session whose complete command list we can read preserves this context.
-        unknownSessionContext = true;
+        if (uses !== undefined) {
+          plainContext &&= typeof uses === "string" && /^actions\/checkout@(?:v\d+|[a-f0-9]{40})$/.test(uses)
+            && inputs === undefined && env === undefined && stepCondition === undefined && optional === undefined;
+          setupContext &&= Object.keys(step).every((key) => ["name", "id", "uses", "with"].includes(key)) && sessionSetupAction(uses, inputs);
+          if (setupContext && typeof uses === "string" && uses.startsWith("actions/checkout@")) checkedOut = true;
+        }
+        if (typeof run !== "string") {
+          if (uses === undefined) { plainContext = false; setupContext = false; }
+          continue;
+        }
         const rawDir = workingDirectory(step, defaults?.run, doc.defaults?.run);
         const dir = rawDir === undefined ? undefined : normalizeDir(rawDir);
-        if (dir === undefined) continue;
         const block = run.replace(/\r\n/g, "\n");
+        const rootStep = (rawDir === "." || rawDir === "./") && stepCondition === undefined && uses === undefined
+          && env === undefined && shell === undefined && optional === undefined;
+        if (setupContext && rootStep && Object.keys(step).every((key) => ["name", "id", "run", "working-directory"].includes(key))
+          && sessionInstallBlock(block, readSetup)) {
+          plainContext = false;
+          continue;
+        }
         const lines = block.split("\n").map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
-        if (lines.some((line) => CONTEXT_CHANGE.test(line) || line.includes("${{"))) continue;
+        const session = (plainContext || (setupContext && checkedOut)) && rootStep && lines.length === 1
+          && !block.includes("${{") && !/[^\t\n\x20-\x7e]/.test(block) ? sessionCheck(lines[0]!, workflow.path, readSession) : undefined;
+        if (!session) { plainContext = false; setupContext = false; }
+        if (dir === undefined || lines.some((line) => CONTEXT_CHANGE.test(line) || line.includes("${{"))) continue;
         for (const line of lines) {
-          let check = makeCheck(line, dir, workflow.path, read) ?? (dir === "" ? toolCheck(line, workflow.path) : undefined);
-          if (!check && canReadSession && /^(?:tox|nox)\s/.test(line) && (rawDir === "." || rawDir === "./")
-            && lines.length === 1 && !block.includes("${{") && !/[^\t\n\x20-\x7e]/.test(block)) {
-            check = sessionCheck(line, workflow.path, readSession);
-            if (check) unknownSessionContext = false;
-          }
+          const check = session ?? makeCheck(line, dir, workflow.path, read) ?? (dir === "" ? toolCheck(line, workflow.path) : undefined);
           if (!check || seen.has(check.command)) continue;
           seen.add(check.command);
           checks.push(check);
