@@ -132,9 +132,9 @@ describe("acquireVerifyLock", () => {
 
 interface Run { done: Promise<{ status: number | null; stdout: string; stderr: string }>; stderr: () => string }
 
-function start(dir: string, extra: string[] = []): Run {
+function start(dir: string, extra: string[] = [], mode: string[] = ["--changed"]): Run {
   const env = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => name !== "NODE_TEST_CONTEXT" && !name.startsWith("GITHUB_") && name !== "CI")), DO_NOT_TRACK: "1" };
-  const child = spawn(process.execPath, ["--import", "tsx", CLI, "verify", "--changed", "--repo", dir, "--json", ...extra], { cwd: ROOT, env });
+  const child = spawn(process.execPath, ["--import", "tsx", CLI, "verify", ...mode, "--repo", dir, "--json", ...extra], { cwd: ROOT, env });
   let stdout = "";
   let stderr = "";
   child.stdout.on("data", (chunk) => { stdout += chunk; });
@@ -164,6 +164,28 @@ describe("diffci verify queue", () => {
       assert.equal(records.length, 2);
       assert.ok(records.every((record) => typeof record.queued_ms === "number"));
       assert.equal(existsSync(path), false);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it("does not queue a run with nothing to verify", { timeout: 600_000 }, async () => {
+    const dir = repo();
+    try {
+      // A live holder that never lets go: a run that queued would hang until the test's timeout.
+      const path = holdLock(dir, process.pid);
+      write(dir, "notes.md", "untracked, outside the given paths\n");
+      for (const mode of [["--paths", "src/alpha.js"], ["--staged"]]) {
+        const run = await start(dir, [], mode).done;
+        assert.equal(run.status, 0, run.stderr);
+        const report = JSON.parse(run.stdout);
+        assert.equal(report.selection, "none");
+        assert.equal(report.queue, undefined);
+        assert.doesNotMatch(run.stderr, /waiting for another verify/);
+      }
+      rmSync(join(dir, "notes.md"));
+      const clean = await verify(dir);
+      assert.equal(clean.status, 0, clean.stderr);
+      assert.equal(JSON.parse(clean.stdout).queue, undefined);
+      assert.equal(JSON.parse(readFileSync(path, "utf8")).token, "other");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 

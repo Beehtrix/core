@@ -159,6 +159,9 @@ interface VerifyOptions {
   onGraph?: (result: DependencyGraphResult) => void;
   /** Called after selection, before any check or test runs; a returned reason blocks without running. */
   beforeRun?: () => string | undefined;
+  /** Waits for this repository's verify queue (verify-queue.ts). Called once there is something to verify,
+   * so a run that finds nothing changed never queues; idempotent, as nested runs call it again. */
+  waitForTurn?: () => Promise<void>;
 }
 
 export interface VerifyChangedOptions extends VerifyOptions {}
@@ -621,6 +624,7 @@ async function verifyChangedSnapshot(options: VerifyChangedOptions): Promise<Ver
     };
   }
 
+  await options.waitForTurn?.();
   const temporaryDirectory = mkdtempSync(join(tmpdir(), "diffci-verify-"));
   try {
     const observation = await observe({
@@ -714,6 +718,7 @@ async function verifyScopedTree(options: VerifyScopedOptions): Promise<Verificat
     };
   }
 
+  await options.waitForTurn?.();
   const worktree = createIsolatedWorktree(repoPath, scoped.baseSha, scoped.treeSha);
   if ("error" in worktree) {
     return { ...blocked(scoped, kind, worktree.error, { status: "not_needed", fallback_reasons: [] }, { changedFiles: verified.length }), scoped: scopedField };
@@ -787,6 +792,7 @@ async function verifyCommitRange(options: VerifyRangeOptions): Promise<Verificat
     return blocked(unknownSnapshot(), "commit-range", message, { status: "ERROR", stage: "context", fallback_reasons: [], error: message });
   }
   // A checkout that differs from HEAD only by CRLF line endings is clean: the snapshot leaves those files out.
+  await options.waitForTurn?.();
   if (before.changed && !options.isolated) return verifyRangeIsolated(options, repoPath, before);
   if (before.changed) {
     return blocked(

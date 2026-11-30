@@ -89,7 +89,7 @@ import {
   type CollectOptions,
 } from "./enforce-misses-collect.js";
 import { parseArgs } from "./cli-args.js";
-import { acquireVerifyLock, DEFAULT_QUEUE_TIMEOUT_MS, queueField } from "./verify-queue.js";
+import { acquireVerifyLock, DEFAULT_QUEUE_TIMEOUT_MS, queueField, type VerifyLock } from "./verify-queue.js";
 
 const CHECK_PLAN_MAX_INPUT_BYTES = 16 * 1024 * 1024;
 
@@ -699,8 +699,14 @@ async function runVerifyCommand(flags: Record<string, string | boolean>, env: No
     ...(timings ? { timings } : {}),
   };
   const queueTimeoutMs = numberFlag(flags, "queue-timeout-ms") ?? DEFAULT_QUEUE_TIMEOUT_MS;
-  const lock = flags["no-queue"] === true || env.DIFFCI_QUEUE === "0" ? undefined
-    : await acquireVerifyLock(repoPath, { scope: `verify ${modes[0] ?? "--base/--head"}`, timeoutMs: queueTimeoutMs, log: (message) => console.error(message) });
+  // Taken only once the run has something to verify (verify.ts calls waitForTurn after its nothing-changed
+  // check): a run of an already-committed file used to wait minutes behind another session's verify, then
+  // report "nothing to verify" (2026-11-29, DentalPresence: 119s queued for a doc edit already in HEAD).
+  let lock: VerifyLock | undefined;
+  let taking: Promise<void> | undefined;
+  const waitForTurn = flags["no-queue"] === true || env.DIFFCI_QUEUE === "0" ? undefined
+    : () => taking ??= acquireVerifyLock(repoPath, { scope: `verify ${modes[0] ?? "--base/--head"}`, timeoutMs: queueTimeoutMs, log: (message) => console.error(message) })
+      .then((taken) => { lock = taken; });
   try {
     return await runQueuedVerify();
   } finally {
@@ -708,14 +714,15 @@ async function runVerifyCommand(flags: Record<string, string | boolean>, env: No
   }
 
   async function runQueuedVerify(): Promise<number> {
+    const queued = { ...common, ...(waitForTurn ? { waitForTurn } : {}) };
     const verified = changed
-      ? await verifyChanged(common)
+      ? await verifyChanged(queued)
       : staged
-      ? await verifyScoped({ ...common, scope: { kind: "staged" } })
+      ? await verifyScoped({ ...queued, scope: { kind: "staged" } })
       : paths
-      ? await verifyScoped({ ...common, scope: { kind: "paths", paths } })
+      ? await verifyScoped({ ...queued, scope: { kind: "paths", paths } })
       : await verifyRange({
-          ...common,
+          ...queued,
           baseOverride: stringFlag(flags, "base"),
           headOverride: stringFlag(flags, "head"),
           policy: policy === "enforce" ? policy : undefined,
