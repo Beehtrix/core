@@ -3,7 +3,7 @@
   "name": "io.github.DiffCI/diffci",
   "title": "DiffCI",
   "description": "Verification for AI coding agents: runs the tests and checks a change affects, with a receipt.",
-  "version": "0.3.74",
+  "version": "0.3.75",
   "websiteUrl": "https://diffci.com/mcp-server",
   "repository": {
     "url": "https://github.com/DiffCI/core",
@@ -22,7 +22,7 @@
     {
       "registryType": "npm",
       "identifier": "@diffci.com/diffci",
-      "version": "0.3.74",
+      "version": "0.3.75",
       "transport": {
         "type": "stdio"
       },
