@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { arch, cpus, platform, release, totalmem } from "node:os";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { arch, cpus, platform, release, tmpdir, totalmem } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { failingTestNames } from "./failure-baseline.js";
 import { windowsLaunch, withPathEntry } from "./node-bin-launch.js";
@@ -437,6 +437,37 @@ function assessFailures(trials: readonly SavingsTrial[]): FailureAssessment {
 /** A `node --test` started while NODE_TEST_CONTEXT is set reports to that parent runner instead of
  * running as its own suite, and exits 0 without executing anything. DiffCI launched from inside a test
  * process (an agent's harness, DiffCI's own tests) must still measure the real suite (2026-10-21). */
+/** The launcher's spec: the shell, its arguments, the time limit and the file it writes when the time runs out. */
+const TREE_SPEC_ENV = "DIFFCI_TREE_SPEC";
+/** How long past the limit spawnSync waits for the launcher to end the tree before killing the launcher. */
+const TREE_KILL_GRACE_MS = 30_000;
+/**
+ * Runs the shell as a child, passes its output through and exits with its exit code. On time-out it first
+ * stops passing output on, so nothing a dying test runner prints (a killed test file reported as failed)
+ * reads as a failure seen in time, then writes the marker file and ends the shell's whole process tree with
+ * `taskkill /T /F`. It exits after the output streams close, so no output is cut short (Windows only; run
+ * as `node -e`).
+ */
+export const WINDOWS_TREE_LAUNCHER = `
+const { spawn, spawnSync } = require("node:child_process");
+const { writeFileSync } = require("node:fs");
+const spec = JSON.parse(process.env.${TREE_SPEC_ENV});
+delete process.env.${TREE_SPEC_ENV};
+const child = spawn(spec.shell, spec.argv, { stdio: ["inherit", "pipe", "pipe"], windowsVerbatimArguments: true, windowsHide: true, env: process.env });
+child.stdout.pipe(process.stdout);
+child.stderr.pipe(process.stderr);
+const timer = setTimeout(() => {
+  child.stdout.unpipe(process.stdout);
+  child.stderr.unpipe(process.stderr);
+  child.stdout.resume();
+  child.stderr.resume();
+  try { writeFileSync(spec.marker, ""); } catch {}
+  spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+}, spec.timeoutMs);
+child.on("error", () => { clearTimeout(timer); process.exitCode = 1; });
+child.on("close", (code) => { clearTimeout(timer); process.exitCode = code ?? 1; });
+`;
+
 function withoutTestRunnerContext(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const { NODE_TEST_CONTEXT: _context, ...rest } = env;
   return rest;
@@ -462,15 +493,32 @@ export function measureCommand(command: string, options: Pick<VerifySavingsOptio
     COREPACK_ENABLE_DOWNLOAD_PROMPT: "0",
     npm_config_yes: "true",
   };
-  const result = spawnSync(shellCommand, shellArgv, {
-    cwd: options.cwd,
-    encoding: "utf8",
-    timeout: options.timeoutMs,
-    maxBuffer: 256 * 1024 * 1024,
-    shell: false,
-    windowsVerbatimArguments: windows,
-    env: launch.pathEntry ? withPathEntry(env, launch.pathEntry) : env,
-  });
+  const childEnv = launch.pathEntry ? withPathEntry(env, launch.pathEntry) : env;
+  // On Windows a spawnSync timeout ends only cmd.exe; the test processes under it kept running, held the
+  // repository's files and slowed the next run (2026-11-30). There the shell runs under a launcher that ends
+  // the whole tree on time-out (WINDOWS_TREE_LAUNCHER); spawnSync's own limit stays as a backstop.
+  const marker = windows && options.timeoutMs > 0 ? join(tmpdir(), `diffci-timeout-${process.pid}-${randomUUID()}`) : undefined;
+  const result = marker
+    ? spawnSync(process.execPath, ["-e", WINDOWS_TREE_LAUNCHER], {
+      cwd: options.cwd,
+      encoding: "utf8",
+      timeout: options.timeoutMs + TREE_KILL_GRACE_MS,
+      maxBuffer: 256 * 1024 * 1024,
+      shell: false,
+      windowsHide: true,
+      env: { ...childEnv, [TREE_SPEC_ENV]: JSON.stringify({ shell: shellCommand, argv: shellArgv, timeoutMs: options.timeoutMs, marker }) },
+    })
+    : spawnSync(shellCommand, shellArgv, {
+      cwd: options.cwd,
+      encoding: "utf8",
+      timeout: options.timeoutMs,
+      maxBuffer: 256 * 1024 * 1024,
+      shell: false,
+      windowsVerbatimArguments: windows,
+      env: childEnv,
+    });
+  const treeTimedOut = marker !== undefined && existsSync(marker);
+  if (marker) rmSync(marker, { force: true });
   const finishedAt = new Date().toISOString();
   const failingTests = result.status === 0 ? [] : failingTestNames(`${result.stdout ?? ""}
 ${result.stderr ?? ""}`);
@@ -481,7 +529,7 @@ ${result.stderr ?? ""}`);
     command,
     exitCode: result.status,
     signal: result.signal ?? null,
-    timedOut: (result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT",
+    timedOut: treeTimedOut || (result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT",
     startedAt,
     finishedAt,
     wallMs: Date.now() - started,
