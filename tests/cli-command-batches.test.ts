@@ -8,6 +8,18 @@ import { describe, it } from "node:test";
 import { batchCommand, COMMAND_LINE_LIMIT, measureCommands } from "../packages/diffci-cli/src/client/command-batches.js";
 import { windowsLaunch, withPathEntry } from "../packages/diffci-cli/src/client/node-bin-launch.js";
 
+// Best-effort cleanup. On a busy Windows machine a runner the test started (tsx's esbuild, loaded through the
+// node_modules junction) can hold the directory for seconds after it exits, and rmSync then fails with EPERM.
+// A throw from `finally` would replace the test's own assertion error, so a locked directory is left in the
+// temp folder instead of failing a test whose assertions passed.
+function removeTemp(dir: string): void {
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EPERM" && (error as NodeJS.ErrnoException).code !== "EBUSY") throw error;
+  }
+}
+
 describe("batchCommand", () => {
   const paths = Array.from({ length: 10 }, (_, i) => `tests/suite-${String(i).padStart(2, "0")}.test.ts`);
   const command = `npx --no-install tsx --test ${paths.join(" ")}`;
@@ -66,7 +78,7 @@ describe("measureCommands", () => {
         void env;
       }
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      removeTemp(dir);
     }
   });
 });
@@ -107,12 +119,14 @@ test(${JSON.stringify(name)}, () => { ${fails ? 'throw new Error("boom");' : ""}
       assert.ok(parts.length > 1);
       for (const part of parts) assert.ok(part.length <= limit && part.length < 8191, `part is ${part.length} characters`);
       assert.deepEqual(parts.flatMap((part) => part.split(" ").slice(6)), tokens);
-      const result = measureCommands(parts, { cwd: dir, timeoutMs: 300_000, tailBytes: 4000 });
+      // 285 tsx launches: a few minutes on a quiet Windows machine, more beside a parallel full suite.
+      const result = measureCommands(parts, { cwd: dir, timeoutMs: 900_000, tailBytes: 4000 });
+      assert.equal(result.timedOut, false, `timed out after ${result.wallMs} ms; the machine is too busy for this test`);
       assert.equal(result.exitCode, 0, result.stderrTail || result.stdoutTail);
       assert.equal(result.runnerTestCount, paths.length, result.stdoutTail);
       assert.equal(result.command, parts.join(" && "));
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      removeTemp(dir);
     }
   });
 
@@ -138,7 +152,7 @@ test(${JSON.stringify(name)}, () => { ${fails ? 'throw new Error("boom");' : ""}
       assert.equal(result.runnerTestCount, used.length, result.stdoutTail);
       assert.equal(result.command, command);
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      removeTemp(dir);
     }
   });
 
@@ -155,7 +169,7 @@ test(${JSON.stringify(name)}, () => { ${fails ? 'throw new Error("boom");' : ""}
       assert.equal(result.exitCode, 1);
       assert.deepEqual(result.failingTests, ["t2"]);
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      removeTemp(dir);
     }
   });
 });
@@ -189,7 +203,7 @@ fi
       mkdirSync(join(dir, "packages", "app"), { recursive: true });
       assert.equal(windowsLaunch("npx --no-install runner x", join(dir, "packages", "app")).command, "node ../../node_modules/runner-pkg/dist/cli.mjs x");
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      removeTemp(dir);
     }
   });
 
@@ -205,8 +219,8 @@ exec "$basedir/../runner-pkg/bin/runner.exe" "$@"
       assert.deepEqual(windowsLaunch("npx --no-install runner x", missing), { command: "npx --no-install runner x" });
       assert.deepEqual(windowsLaunch("npx --no-install other x", missing), { command: "npx --no-install other x" });
     } finally {
-      rmSync(native, { recursive: true, force: true });
-      rmSync(missing, { recursive: true, force: true });
+      removeTemp(native);
+      removeTemp(missing);
     }
   });
 
