@@ -531,7 +531,7 @@ async function executeWithPolicy(
   const baselineSha = scope === "commit-range" ? range?.baseSha : before.baseSha;
   // A selection can cost more than the full suite (DiffCI/core#355); the count alone reads as a saving.
   const cost = selection === "selected" && result && !checkRun?.failure && !testsOutOfTime
-    ? selectionCost(options.repoPath, result.selectedTests, outsideTests, execution.wallMs) : undefined;
+    ? selectionCost(options.repoPath, result.selectedTests, outsideTests, execution.wallMs, counts.testsAvailable) : undefined;
   const failureBaseline = verification === "failed" && !failedCheck && !testsOutOfTime && !execution.timedOut && options.baselineOnFailure && baselineSha
     // The base reruns only the parts that ran here: a first-pass failure is compared without the full suite.
     ? compareWithBaseline({ repoPath: options.repoPath, baseSha: baselineSha, headSha: scope === "commit-range" ? before.baseSha : before.commitSha, commands: stoppedInFirstPass ? firstPass.parts : commands, headFailures: execution.failingTests ?? [], timeoutMs: options.timeoutMs })
@@ -575,9 +575,9 @@ async function executeWithPolicy(
   };
 }
 
-function selectionCost(repoPath: string, selected: readonly string[], outside: readonly string[], wallMs: number): RunCost | undefined {
+function selectionCost(repoPath: string, selected: readonly string[], outside: readonly string[], wallMs: number, suiteSize: number | undefined): RunCost | undefined {
   const path = outcomeLogPath(repoPath);
-  return path ? estimateRunCost(readOutcomes(path), selected, outside, wallMs) : undefined;
+  return path ? estimateRunCost(readOutcomes(path), selected, outside, wallMs, suiteSize) : undefined;
 }
 
 function stamped(report: VerificationReport, version: string, redactPaths: boolean | undefined): VerificationReport {

@@ -40,6 +40,31 @@ describe("estimateRunCost", () => {
     assert.match(formatRunCost(cost, 0)!, /at least 100\.0s \(1 file\(s\) untimed\)/);
   });
 
+  // DiffCI/core, 2026-11-29: passing full runs only from a 53-file suite (161s); the 127-file suite's full
+  // runs took 716-896s but each had a failing test, so a 336s selection was flagged as costlier.
+  it("compares against full runs of today's suite size, not a much smaller old suite", () => {
+    const old = record({ tests_available: 53, tests_ms: 161_000 });
+    assert.equal(estimateRunCost([old], [], [], 336_000, 127), undefined);
+    const current = record({ tests_available: 125, tests_ms: 800_000 });
+    const cost = estimateRunCost([old, current], [], [], 336_000, 127)!;
+    assert.equal(cost.full_wall_ms, 800_000);
+    assert.equal(cost.exceeds_full, false);
+  });
+
+  it("counts a failed full run that ran every suite file to completion", () => {
+    const results = (n: number) => Array.from({ length: n }, (_, i) => ({ file: `tests/t${i}.test.ts`, status: i ? "passed" as const : "failed" as const, ms: 1 }));
+    const fixture = { file: "../../Temp/diffci-ref-1/tests/runtime.test.js", status: "failed" as const, ms: 1 };
+    const failedFull = record({ verification: "failed", exit_code: 1, tests_available: 126, tests_ms: 716_000, test_results: [...results(126), fixture] });
+    const cost = estimateRunCost([failedFull], [], [], 336_000, 127)!;
+    assert.equal(cost.full_wall_ms, 716_000);
+    assert.equal(cost.full_file_ms, undefined, "summed file time stays with passing runs");
+    assert.equal(cost.exceeds_full, false);
+    // Stopped early (--fail-fast) or killed: too few suite results, or no exit code.
+    const stopped = record({ verification: "failed", exit_code: 1, tests_available: 126, tests_ms: 30_000, test_results: [...results(10), fixture] });
+    const killed = record({ verification: "failed", exit_code: null, tests_available: 126, tests_ms: 30_000, test_results: results(126) });
+    assert.equal(estimateRunCost([stopped, killed], [], [], 336_000, 127), undefined);
+  });
+
   it("ignores failed, reused and selected runs as the full baseline", () => {
     const records = [record({ verification: "failed", tests_ms: 5 }), record({ reused_from: "x", tests_ms: 5 }), heavy];
     assert.equal(estimateRunCost(records, ["src/a.test.ts"], [], 10), undefined);
