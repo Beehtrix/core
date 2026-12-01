@@ -22,6 +22,37 @@ export interface UsageStreak {
   fixSeconds?: number;
 }
 export const MAX_FIX_SECONDS = 24 * 60 * 60;
+/**
+ * Why a verify was blocked, as one fixed category (2026-12-01). The reason text names files, so only the category
+ * is sent. Keep in step with DiffCI.com src/usage/cli-usage.ts BLOCK_REASONS, which rejects anything else.
+ */
+export const BLOCK_REASONS = ["snapshot_changed", "snapshot_unreadable", "path_capture", "omitted_deletion", "dirty_checkout",
+  "tests_not_run", "out_of_time", "no_command", "analysis", "other"] as const;
+export type BlockReason = typeof BLOCK_REASONS[number];
+// First match wins, so the specific messages come before the generic ones (verify.ts writes these reasons).
+const BLOCK_PATTERNS: readonly [BlockReason, RegExp][] = [
+  ["omitted_deletion", /deleted in this checkout are not in --paths/],
+  ["path_capture", /could not capture the given paths|pathspec/],
+  ["dirty_checkout", /uncommitted changes|requires a clean checkout/],
+  ["snapshot_changed", /HEAD moved|changed while verification was running|changed during DiffCI analysis|is not the checked-out HEAD/],
+  ["snapshot_unreadable", /could not confirm the post-|could not re-read|could not capture|did not reproduce the verified files|could not resolve the head commit/],
+  ["tests_not_run", /never started \d+ selected test|some selected tests did not run/],
+  ["out_of_time", /time limit|timed out/],
+  ["no_command", /no executable verification command/],
+  ["analysis", /did not produce a verification plan|did not resolve a commit range/],
+];
+
+/**
+ * The category of a blocked verification, from its reason. An unrecognised reason is "analysis" when the analysis
+ * itself failed (its message comes from the engine, not verify.ts) and "other" otherwise. Not blocked: undefined.
+ */
+export function blockReason(report: { verification: string; reason: string; analysis?: { status: string; stage?: string } }): BlockReason | undefined {
+  if (report.verification !== "blocked") return undefined;
+  const match = BLOCK_PATTERNS.find(([, pattern]) => pattern.test(report.reason));
+  if (match) return match[0];
+  const analysis = report.analysis;
+  return analysis && analysis.status !== "OBSERVED" && analysis.status !== "not_needed" && analysis.stage !== "context" ? "analysis" : "other";
+}
 export interface UsageSignal {
   command: UsageCommand;
   outcome: UsageOutcome;
@@ -35,6 +66,8 @@ export interface UsageSignal {
   streak?: UsageStreak;
   /** "mcp" only: the agent client's name from MCP initialize, normalised by mcpClientName. */
   client?: string;
+  /** Blocked verify only: why, as a category (blockReason). */
+  blockReason?: BlockReason;
   endpoint?: string;
   fetchImpl?: typeof fetch;
 }
@@ -109,6 +142,7 @@ export async function deliverUsageSignal(input: UsageSignal): Promise<DeliveryRe
         ...selectionFields(input.selection),
         ...streakFields(input.command, input.outcome, input.streak),
         ...(input.command === "mcp" && input.client ? { client: input.client } : {}),
+        ...(input.command === "verify" && input.outcome === "blocked" && input.blockReason && BLOCK_REASONS.includes(input.blockReason) ? { block_reason: input.blockReason } : {}),
       }),
       signal: AbortSignal.timeout(3000),
     });

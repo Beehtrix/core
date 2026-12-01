@@ -236,7 +236,7 @@ async function handle(request: JsonRpcRequest): Promise<void> {
       if (!startCounted) {
         startCounted = true;
         const clientInfo = (request.params as { clientInfo?: { name?: unknown } } | undefined)?.clientInfo;
-        void recordUsage("mcp", "started", SERVER_INFO.version, {}, usageEnv, process.cwd(), undefined, undefined, mcpClientName(clientInfo?.name));
+        void recordUsage("mcp", "started", SERVER_INFO.version, {}, usageEnv, process.cwd(), undefined, undefined, { client: mcpClientName(clientInfo?.name) });
       }
       return;
     case "notifications/initialized":

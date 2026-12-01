@@ -56,7 +56,7 @@ import { GraphCache } from "@diffci.com/core/cache/graph-cache";
 import { githubDeliveryWarning } from "./delivery-warning.js";
 import { formatJobSummary } from "./job-summary.js";
 import { configureTelemetry, readTelemetryPreference, recordUsage, telemetryNotice } from "./telemetry.js";
-import { observationSelection, planSelection, verificationSelection, type UsageStreak } from "./usage-signal.js";
+import { blockReason, observationSelection, planSelection, verificationSelection, type UsageStreak } from "./usage-signal.js";
 import { formatFeedbackPrompt, formatStarPrompt, markFeedbackPromptShown, markStarPromptShown, shouldShowFeedbackPrompt, shouldShowStarPrompt } from "./feedback-prompt.js";
 import { detectSpecificationConflicts, readSpecificationFile } from "./spec-conflicts.js";
 import { formatVerificationSummary, verificationExitCode, verifyChanged, verifyRange, verifyScoped, type VerificationReport } from "./verify.js";
@@ -744,7 +744,7 @@ async function runVerifyCommand(flags: Record<string, string | boolean>, env: No
     // Before push only: a CI checkout is not where a broken change gets fixed.
     const logging = flags["no-log"] !== true && env.DIFFCI_OUTCOME_LOG !== "0" && !(Boolean(env.CI) && env.CI !== "false");
     await recordUsage("verify", report.verification, identity.version, flags, env, repoPath, verificationSelection(report),
-      logging ? usageStreak(repoPath, report) : undefined);
+      logging ? usageStreak(repoPath, report) : undefined, { blockReason: blockReason(report) });
     if (flags["no-log"] !== true) appendOutcome(repoPath, report, env as Record<string, string | undefined>);
     if (reportPath) {
       mkdirSync(dirname(reportPath), { recursive: true });

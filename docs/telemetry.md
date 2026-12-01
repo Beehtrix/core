@@ -27,6 +27,7 @@ server), and one when an agent client starts and initializes the local MCP serve
 | `failed_before` | `2` | local `verify` only, outside CI: how many earlier `verify` runs on the same base commit failed since it last passed (within a day), read from the outcome log in `.git/diffci/`; sent on a failed run, and on a passed run that followed failures |
 | `client` | `claude-code` | `mcp` only: the agent application's self-reported MCP client name (`clientInfo.name`), lower-cased and at most 48 characters; it names the application, not a person or machine |
 | `fix_seconds` | `420` | local `verify` only, on a pass that followed failures: seconds from the first of those failures to the pass (at most one day) |
+| `block_reason` | `snapshot_changed` | blocked `verify` only (CLI 0.3.76+): why it could not give a verdict, as one fixed category: `snapshot_changed` (HEAD or files changed during the run), `snapshot_unreadable`, `path_capture` (a `--paths` entry git could not read), `omitted_deletion`, `dirty_checkout`, `tests_not_run`, `out_of_time`, `no_command`, `analysis` or `other`; the reason text itself names files and stays in the local outcome log |
 
 The MCP server counts its own in-process `diffci_select_tests` and `diffci_explain_selection` plans as `plan` runs (surface
 `local-mcp`, CLI 0.3.65+); its other tools start the CLI, which counts them as before.

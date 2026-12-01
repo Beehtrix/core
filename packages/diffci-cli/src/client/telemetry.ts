@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { deliverUsageSignal, type UsageCommand, type UsageOutcome, type UsageSelection, type UsageStreak, type UsageSurface } from "./usage-signal.js";
+import { deliverUsageSignal, type BlockReason, type UsageCommand, type UsageOutcome, type UsageSelection, type UsageStreak, type UsageSurface } from "./usage-signal.js";
 
 /**
  * Usage counting is on by default. "repo" (the default) also names the repository (host/owner/repo from
@@ -115,7 +115,7 @@ export function telemetryNotice(mode: TelemetryMode): string {
 }
 
 /** Best effort: never throws and never changes the exit code. `flags` are read for --internal-usage only. */
-export async function recordUsage(command: UsageCommand, outcome: UsageOutcome, version: string, flags: Flags, env: NodeJS.ProcessEnv, repoPath?: string, selection?: UsageSelection, streak?: UsageStreak, client?: string): Promise<void> {
+export async function recordUsage(command: UsageCommand, outcome: UsageOutcome, version: string, flags: Flags, env: NodeJS.ProcessEnv, repoPath?: string, selection?: UsageSelection, streak?: UsageStreak, extra: { client?: string; blockReason?: BlockReason } = {}): Promise<void> {
   try {
     if (usageCountingDisabled(env)) return;
     const preference = readTelemetryPreference(env);
@@ -132,7 +132,8 @@ export async function recordUsage(command: UsageCommand, outcome: UsageOutcome, 
       ...(repository ? { repository } : {}),
       ...(selection ? { selection } : {}),
       ...(streak ? { streak } : {}),
-      ...(client ? { client } : {}),
+      ...(extra.client ? { client: extra.client } : {}),
+      ...(extra.blockReason ? { blockReason: extra.blockReason } : {}),
     });
   } catch { /* usage counting never affects a run */ }
 }
