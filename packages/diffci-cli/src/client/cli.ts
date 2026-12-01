@@ -88,7 +88,7 @@ import {
   spawnRunner,
   type CollectOptions,
 } from "./enforce-misses-collect.js";
-import { parseArgs } from "./cli-args.js";
+import { FlagError, parseArgs } from "./cli-args.js";
 import { acquireVerifyLock, DEFAULT_QUEUE_TIMEOUT_MS, queueField, type VerifyLock } from "./verify-queue.js";
 
 const CHECK_PLAN_MAX_INPUT_BYTES = 16 * 1024 * 1024;
@@ -1813,15 +1813,15 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
-  const command = process.argv[2];
+  const { command, flags } = parseArgs(process.argv, true);
   const message = error instanceof Error ? error.message : String(error);
   if (command === "observe") {
     // Reaching here means a defect outside observe()'s own guard. It still must not take a build down:
     // the failure is printed, and the exit code stays 0 unless the caller asked otherwise.
     console.error(`DiffCI observer failed: ${message}`);
-    process.exitCode = process.argv.includes("--fail-on-error") ? 1 : 0;
+    process.exitCode = flags["fail-on-error"] === true ? 1 : 0;
     return;
   }
   console.error(`DiffCI ${command ?? "command"} failed: ${message}`);
-  process.exitCode = 1;
+  process.exitCode = error instanceof FlagError ? 2 : 1;
 });
