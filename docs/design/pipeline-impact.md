@@ -115,8 +115,8 @@ Slices, in order:
    the exact gate in front of agents. **Implemented 2026-10-29** (`src/planner/pipeline-steps.ts`,
    `packages/diffci-cli/src/client/gate-checks.ts`). The gate also includes check-named scripts
    that a CI workflow runs: DentalPresence's architecture rule is in `validate:release`, which only
-   the staging deploy workflow calls. `verify` runs the checks before the tests and stops at the first
-   failure; `--no-checks` skips them, and so does CI unless `--checks` is passed.
+   the staging deploy workflow calls. `verify` runs the checks before the tests and keeps going after
+   a failing check so every failure is reported; `--no-checks` skips them, and so does CI unless `--checks` is passed.
 2. Narrow per-file lint to the changed files. **Implemented 2026-10-29**
    (`src/planner/check-narrowing.ts`): `eslint` and `prettier --check` leaves with only known flags run
    on the changed files they cover, or are skipped when they cover none. Config, ignore-file,

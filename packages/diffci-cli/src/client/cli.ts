@@ -1624,7 +1624,7 @@ mcp runs the stdio MCP server for native agent integrations.
 verify --changed snapshots staged, unstaged, and non-ignored untracked changes, runs the minimum
 executable verification (or full fallback), and exits zero only when that exact snapshot passes.
 verify first runs the rest of the repository's gate (the check script's lint, typecheck and check-script
-leaves) and stops at the first failure; --no-checks skips them, and they are skipped in CI unless --checks.
+leaves) and keeps going after a failing check so every failure is reported; --no-checks skips them, and they are skipped in CI unless --checks.
 verify --staged verifies HEAD plus the index only, and --paths (or --paths-from, one path per line, - for
 stdin) HEAD plus only those working-tree files, in a temporary worktree with node_modules linked in: other
 uncommitted files stay at their HEAD version and are listed in the receipt (scoped.excluded_dirty_paths).

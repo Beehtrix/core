@@ -67,13 +67,13 @@ test("a repository without a readable gate has no checks", () => {
   }
 });
 
-test("checks stop at the first failure", () => {
+test("checks keep going after a failure so later checks still run", () => {
   const dir = mkdtempSync(join(tmpdir(), "diffci-gate-"));
   try {
     // `exit n` means the same in sh and cmd.exe.
     const check = (id: string, code: number, decision: "RUN" | "SKIP" = "RUN") => ({ id, kind: "script" as const, decision, command: `exit ${code}`, reason: "test" });
     const run = runChecks([check("a", 0), check("s", 1, "SKIP"), check("b", 3), check("c", 0)], { cwd: dir, timeoutMs: 60_000, tailBytes: 0 });
-    assert.deepEqual(run.results.map((r) => [r.id, r.status]), [["a", "passed"], ["s", "skipped"], ["b", "failed"], ["c", "not_run"]]);
+    assert.deepEqual(run.results.map((r) => [r.id, r.status]), [["a", "passed"], ["s", "skipped"], ["b", "failed"], ["c", "passed"]]);
     assert.equal(run.failure?.check.id, "b");
     assert.equal(run.failure?.check.exit_code, 3);
   } finally { rmSync(dir, { recursive: true, force: true }); }

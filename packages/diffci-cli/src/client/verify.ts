@@ -389,8 +389,8 @@ async function executeWithPolicy(
     return blocked(before, scope, `no executable verification command is available: ${inferred.reason}`, analysis, counts, boundRange);
   }
 
-  // The gate's other checks run first and stop at the first failure, as `npm run check && npm test` would:
-  // these are the failures agents met only after push (docs/design/pipeline-impact.md).
+  // The gate's other checks run first, then the selected tests, even after a check fails (DiffCI/core#364):
+  // a workflow check that is not in the required gate used to hide the change's own test failures.
   const checkBase = scope === "commit-range" ? range?.baseSha : before.baseSha;
   const checkHead = scope === "commit-range" ? range?.headSha : before.commitSha;
   const planned = options.skipChecks ? [] : plannedChecks(options.repoPath, checkBase && checkHead ? { baseSha: checkBase, headSha: checkHead } : undefined);
@@ -434,13 +434,14 @@ async function executeWithPolicy(
     : undefined;
   const checkRun = options.skipChecks ? undefined : runChecks(planned, { cwd: options.repoPath, timeoutMs: options.timeoutMs, tailBytes: options.tailBytes, baseline: checkBaseline });
   const checks = checkRun?.results.length ? checkRun.results : undefined;
-  const failedCheck = checkRun?.failure?.check;
+  const failedChecks = (checkRun?.results ?? []).filter((check) => check.status === "failed");
+  const timedOutCheck = (checkRun?.results ?? []).find((check) => check.status === "timed_out");
   // Checks the time limit left no room for were never run, so the tests must not run (with no limit) either.
   const unrunChecks = checkRun?.outOfTime ? checkRun.results.filter((check) => check.status === "not_run") : [];
-  // Every check can run and still use the whole budget (a slow last check, or a base rerun after a
-  // failure that also fails at the base). The tests would then get a 0ms limit, which means none.
+  // Every check can run and still use the whole budget (a slow last check, a failed check, or a base
+  // rerun after a failure that also fails at the base). The tests would then get a 0ms limit, which means none.
   const testBudgetMs = options.timeoutMs - (checkRun?.wallMs ?? 0);
-  const budgetUsedByChecks = Boolean(checkRun && !checkRun.failure && !unrunChecks.length && testBudgetMs <= 0
+  const budgetUsedByChecks = Boolean(checkRun && !unrunChecks.length && testBudgetMs <= 0
     && checkRun.results.some((check) => check.status !== "skipped" && check.status !== "not_run"));
   const testsOutOfTime = unrunChecks.length > 0 || budgetUsedByChecks;
   // Checks that also fail at the base: still a failed verdict (required CI fails either way), but they
@@ -452,13 +453,11 @@ async function executeWithPolicy(
   // Every test run goes under a probe that records which `node --test` files started (selected ones must)
   // and each one's duration and result for the outcome log (2026-11-06). Outside node:test it does nothing.
   const expectedNodeTests = selection === "selected" && result ? selectedNodeTests(command, result.selectedTests) : [];
-  const trace = !checkRun?.failure && !testsOutOfTime ? traceNodeTestFiles(options.repoPath) : undefined;
+  const trace = !testsOutOfTime ? traceNodeTestFiles(options.repoPath) : undefined;
   let startedNodeTests: string[] | undefined;
   let execution: CommandMeasurement;
   try {
-    execution = checkRun?.failure
-      ? checkRun.failure.measurement
-      : testsOutOfTime
+    execution = testsOutOfTime
       ? checksOutOfTime(command, checkRun?.wallMs ?? 0)
       : measureCommands(runCommands, { cwd: options.repoPath, timeoutMs: testBudgetMs, tailBytes: options.tailBytes, env: trace?.env, stopOnFailure: options.failFast, stopOnFailureWithin: firstPass?.parts.length });
     startedNodeTests = trace?.read();
@@ -500,8 +499,8 @@ async function executeWithPolicy(
   const written = changes.filter((change) => change.status === "added").map((change) => change.path);
   const altered = changes.filter((change) => change.status !== "added");
   const unchanged = before.baseSha === after.baseSha && altered.length === 0;
-  const testsPassed = !failedCheck && execution.exitCode === 0 && !execution.timedOut;
-  const succeeded = testsPassed && preexistingChecks.length === 0;
+  const testsPassed = !testsOutOfTime && execution.exitCode === 0 && !execution.timedOut;
+  const succeeded = testsPassed && failedChecks.length === 0;
   // Every selected file contributes at least one test (node:test) or test file (vitest, jest) to the
   // runner's summary; a smaller count means some selected tests never ran, which is not a pass.
   const selectedCount = selection === "selected" && result ? result.selectedTests.length : 0;
@@ -514,8 +513,7 @@ async function executeWithPolicy(
   // failing test, no failed check), a timeout, or checks that left the tests no time, is "blocked": could
   // not verify. The pre-push hook lets that push through (DIFFCI_HOOK_STRICT=1 blocks it) and required CI
   // still runs. A failure seen before the time ran out stays "failed".
-  const timedOutCheck = failedCheck?.status === "timed_out";
-  const failureSeen = (failedCheck !== undefined && !timedOutCheck) || preexistingChecks.length > 0 || (execution.failingTests?.length ?? 0) > 0;
+  const failureSeen = failedChecks.length > 0 || (execution.failingTests?.length ?? 0) > 0;
   const outOfTime = !failureSeen && (execution.timedOut || testsOutOfTime || timedOutCheck);
   const verification: VerificationStatus = !unchanged || unexecuted || outOfTime ? "blocked" : succeeded ? "passed" : "failed";
   const finalReason = !unchanged
@@ -528,22 +526,26 @@ async function executeWithPolicy(
       ? `the runner reported ${String(execution.runnerTestCount)} test(s) for ${selectedCount} selected test file(s), so some selected tests did not run; run the full test command instead`
     : succeeded
       ? checks ? `${reason}; ${checkSummary(checks)}` : reason
-      : unrunChecks.length
+      : unrunChecks.length && failedChecks.length === 0 && !timedOutCheck
         ? `gate check(s) ${unrunChecks.map((check) => check.id).join(", ")} did not run within the ${options.timeoutMs}ms time limit; tests were not run`
-      : budgetUsedByChecks
+      : budgetUsedByChecks && failedChecks.length === 0 && !timedOutCheck
         ? `gate checks used the whole ${options.timeoutMs}ms time limit (${String(checkRun?.wallMs ?? 0)}ms); tests were not run`
-      : failedCheck
-        ? `gate check ${failedCheck.id} ${failedCheck.status === "timed_out" ? "timed out" : `failed with exit code ${String(failedCheck.exit_code)}`}; tests were not run (${failedCheck.command})`
+      : timedOutCheck && testsOutOfTime
+        ? `gate check ${timedOutCheck.id} timed out; tests were not run (${timedOutCheck.command})`
       : execution.timedOut
         ? `verification timed out after ${options.timeoutMs}ms${preexistingNote}`
-        : testsPassed
+        : testsPassed && failedChecks.length > 0 && failedChecks.every((check) => check.baseline?.status === "preexisting")
           ? `${preexistingChecks.length} gate check(s) failed that also fail at the base commit; nothing this change introduced failed (${preexistingChecks.map((check) => check.id).join(", ")})`
+        : testsPassed && failedChecks.length > 0
+          ? `${failedCheckSummary(failedChecks)}${preexistingNote}`
+          : failedChecks.length
+            ? `${failedCheckSummary(failedChecks)}; ${testsOutOfTime ? "tests were not run" : `verification command failed with exit code ${String(execution.exitCode)}`}${preexistingNote}`
           : `verification command failed with exit code ${String(execution.exitCode)}${preexistingNote}`;
   const baselineSha = scope === "commit-range" ? range?.baseSha : before.baseSha;
   // A selection can cost more than the full suite (DiffCI/core#355); the count alone reads as a saving.
-  const cost = selection === "selected" && result && !checkRun?.failure && !testsOutOfTime
+  const cost = selection === "selected" && result && failedChecks.length === 0 && !timedOutCheck && !testsOutOfTime
     ? selectionCost(options.repoPath, result.selectedTests, outsideTests, execution.wallMs, counts.testsAvailable) : undefined;
-  const failureBaseline = verification === "failed" && !failedCheck && !testsOutOfTime && !execution.timedOut && options.baselineOnFailure && baselineSha
+  const failureBaseline = verification === "failed" && !testsOutOfTime && !execution.timedOut && options.baselineOnFailure && baselineSha
     // The base reruns only the parts that ran here: a first-pass failure is compared without the full suite.
     ? compareWithBaseline({ repoPath: options.repoPath, baseSha: baselineSha, headSha: scope === "commit-range" ? before.baseSha : before.commitSha, commands: stoppedInFirstPass ? firstPass.parts : commands, headFailures: execution.failingTests ?? [], timeoutMs: options.timeoutMs })
     : undefined;
@@ -954,6 +956,17 @@ function checkSummary(checks: readonly CheckResult[]): string {
   return `ran ${ran} gate check(s) first${narrowed ? ` (${narrowed} narrowed to changed files)` : ""}${skipped ? `, skipped ${skipped} the change does not affect` : ""}`;
 }
 
+/** Human-readable list of failed gate checks, naming those the repository's required gate does not run. */
+function failedCheckSummary(failed: readonly CheckResult[]): string {
+  const phrase = failed.length === 1
+    ? `gate check ${failed[0]!.id} failed with exit code ${String(failed[0]!.exit_code)} (${failed[0]!.command})`
+    : `gate check(s) ${failed.map((check) => check.id).join(", ")} failed`;
+  const outside = failed.filter((check) => check.outside_required_gate).map((check) => check.id);
+  if (outside.length === 0) return phrase;
+  if (failed.length === 1) return `${phrase} (the repository's required gate does not run this check)`;
+  return `${phrase}; the repository's required gate does not run ${outside.join(", ")}`;
+}
+
 /** The measurement recorded when the time limit ran out during the gate checks, before the tests started. */
 function checksOutOfTime(command: string, wallMs: number): CommandMeasurement {
   const now = new Date().toISOString();
@@ -989,7 +1002,7 @@ export function formatVerificationSummary(report: VerificationReport): string {
   }
   const written = report.snapshot.written_during_verification;
   if (written?.length) lines.push(`  written by the run (not in .gitignore): ${written.slice(0, 5).join(", ")}${written.length > 5 ? ", ..." : ""}`);
-  if (report.checks) lines.push(`  checks: ${report.checks.map((check) => `${check.id} ${check.status}${check.baseline?.status === "preexisting" ? " (also fails at base)" : ""}`).join(", ")}`);
+  if (report.checks) lines.push(`  checks: ${report.checks.map((check) => `${check.id} ${check.status}${check.baseline?.status === "preexisting" ? " (also fails at base)" : check.status === "failed" && check.outside_required_gate ? " (the repository's required gate does not run this check)" : ""}`).join(", ")}`);
   const cost = report.cost ? formatRunCost(report.cost, report.outside_suite_tests?.length ?? 0) : undefined;
   if (cost) lines.push(cost);
   if (report.queue) {

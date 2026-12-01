@@ -16,6 +16,10 @@ export interface PlannedCheck {
   decision: "RUN" | "NARROWED" | "SKIP";
   command: string;
   reason: string;
+  /** True when this check comes from a CI workflow, not from the package's own gate (`check`,
+   * `validate`, or a conventional fallback). Set only when that package gate exists, so a workflow
+   * check can be named as one the required gate does not run. */
+  outside_required_gate?: true;
 }
 
 export interface CheckResult extends PlannedCheck {
@@ -101,6 +105,18 @@ function treesHaveNoLinks(repoPath: string, change: CheckChange): boolean {
   } catch { return false; }
 }
 
+/** True when package.json declares a `check` or `validate` script, or a conventional typecheck/lint/format fallback. */
+function packageDeclaresRequiredGate(repoPath: string): boolean {
+  const path = join(repoPath, "package.json");
+  if (!existsSync(path)) return false;
+  let pkg: { scripts?: unknown; packageManager?: unknown };
+  try { pkg = JSON.parse(readFileSync(path, "utf8")); } catch { return false; }
+  if (!pkg.scripts || typeof pkg.scripts !== "object") return false;
+  const scripts = Object.fromEntries(Object.entries(pkg.scripts).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
+  const lifecycleHooks = packageManager(repoPath, pkg.packageManager) !== "pnpm";
+  return discoverGateChecks(scripts, { lifecycleHooks, workflowScripts: [] }).roots.length > 0;
+}
+
 /**
  * The checks the repository's gate runs besides its tests (2026-10-29, docs/design/pipeline-impact.md).
  * Agents ran the tests DiffCI selected and then failed `npm run check` after push; these are the rest of
@@ -113,7 +129,13 @@ function treesHaveNoLinks(repoPath: string, change: CheckChange): boolean {
 export function plannedChecks(repoPath: string, change?: CheckChange, options: { extraRoots?: readonly string[] } = {}): PlannedCheck[] {
   const checks = packageChecks(repoPath, change, options);
   // `extraRoots` names exactly the scripts the caller's build runs; workflow-read Python checks would add others.
-  return options.extraRoots ? checks : [...checks, ...pythonChecks(repoPath, change)];
+  if (options.extraRoots) return checks;
+  const python = pythonChecks(repoPath, change);
+  // Python checks come from CI workflows. Name them as outside the required gate only when the
+  // package itself declares one, so a Python-only repository is not described as having a gate it does not.
+  // Do not infer this from unmarked package checks: workflow-only scripts are also unmarked when there is no package gate.
+  const hasRequiredGate = packageDeclaresRequiredGate(repoPath);
+  return hasRequiredGate ? [...checks, ...python.map((check) => check.outside_required_gate ? check : { ...check, outside_required_gate: true as const })] : [...checks, ...python];
 }
 
 function packageChecks(repoPath: string, change: CheckChange | undefined, options: { extraRoots?: readonly string[] }): PlannedCheck[] {
@@ -128,6 +150,9 @@ function packageChecks(repoPath: string, change: CheckChange | undefined, option
   const lifecycleHooks = manager !== "pnpm";
   const workflowScripts = options.extraRoots ?? workflowGateScripts(workflowTexts(repoPath), scripts);
   let { checks } = discoverGateChecks(scripts, { lifecycleHooks, workflowScripts });
+  // The package's own gate, without workflow-only scripts: used to mark checks the required gate does not run.
+  // `extraRoots` is the caller's gate, so nothing discovered here is outside it.
+  const required = options.extraRoots ? undefined : discoverGateChecks(scripts, { lifecycleHooks, workflowScripts: [] });
   if (change) {
     try {
       const changes = changedPaths(repoPath, change);
@@ -135,6 +160,8 @@ function packageChecks(repoPath: string, change: CheckChange | undefined, option
       checks = narrowGateChecks(checks, { scripts, changes, files, lifecycleHooks, read: (file) => readRepositoryFile(repoPath, file) });
     } catch { /* The change could not be read: every check runs as discovered. */ }
   }
+  const requiredIds = new Set(required?.checks.map((check) => check.id) ?? []);
+  const hasRequiredGate = Boolean(required && required.roots.length > 0);
   return checks.map((check) => ({
     id: check.id,
     kind: check.kind,
@@ -143,6 +170,7 @@ function packageChecks(repoPath: string, change: CheckChange | undefined, option
       ? `${manager} run ${check.script}`
       : /^(?:npm|pnpm|yarn|bun|npx|node)\s/.test(check.command) ? check.command : `npx --no-install ${check.command}`,
     reason: check.reason,
+    ...(hasRequiredGate && !requiredIds.has(check.id) ? { outside_required_gate: true as const } : {}),
   }));
 }
 
@@ -188,10 +216,10 @@ export function canRunPythonSession(repoPath: string, command: string): boolean 
   catch { return false; }
 }
 
-/** Runs checks in order and stops at the first failure, as the gate's `&&` chain would. SKIP checks
- * are recorded as skipped and not run. `baseline` reruns a failed check at the base commit; one that
- * fails there too is recorded in `preexisting` and the run goes on, so a check that was already red
- * cannot hide what the change itself broke. */
+/** Runs checks in order. SKIP checks are recorded as skipped and not run. A failing check no longer
+ * stops the rest: later checks still run (until the time limit), so every failure is reported
+ * (DiffCI/core#364). `baseline` reruns a failed check at the base commit; one that fails there too is
+ * recorded in `preexisting`. The time limit still leaves later checks `not_run`. */
 export function runChecks(
   checks: readonly PlannedCheck[],
   options: { cwd: string; timeoutMs: number; tailBytes: number; baseline?: (check: PlannedCheck, remainingMs: number) => CheckBaseline },
@@ -206,7 +234,7 @@ export function runChecks(
       continue;
     }
     const remaining = options.timeoutMs - (Date.now() - started);
-    if (failure || remaining <= 0) {
+    if (remaining <= 0) {
       results.push({ ...check, status: "not_run" });
       continue;
     }
@@ -231,8 +259,10 @@ export function runChecks(
         continue;
       }
     }
-    failure = { check: result, measurement };
+    // Keep the first non-preexisting failure for callers; later failures still run and are in `results`.
+    failure ??= { check: result, measurement };
   }
-  const outOfTime = !failure && results.some((result) => result.status === "not_run");
+  // Later checks are `not_run` only when the time limit ran out; a failure no longer skips them.
+  const outOfTime = results.some((result) => result.status === "not_run");
   return { results, failure, preexisting, outOfTime, wallMs: Date.now() - started };
 }
