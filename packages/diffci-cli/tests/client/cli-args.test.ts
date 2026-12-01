@@ -44,6 +44,7 @@ describe("parseArgs", () => {
     assert.equal(parse("outcomes", "--timings=true").flags.timings, true);
     assert.equal(parse("init", "--workflow=true").flags.workflow, true);
     assert.equal(parse("plan", "--steps", "--workflow=false").flags.workflow, "false");
+    assert.equal(parse("red-builds", "o/r", "--json=out.json").flags.json, "out.json");
   });
 
   it("reports empty inline values and invalid boolean literals as flag errors", () => {

@@ -15,6 +15,8 @@ const BOOLEAN_FLAGS = new Set([
 ]);
 
 function isBooleanFlag(key: string, command: string | undefined): boolean {
+  // `red-builds --json <file>` takes a path, unlike every other command's on/off --json.
+  if (key === "json" && command === "red-builds") return false;
   return BOOLEAN_FLAGS.has(key) || (key === "workflow" && command === "init") ||
     (key === "timings" && command === "outcomes");
 }
