@@ -63,6 +63,8 @@ const CASES: Array<{ file: string; before: string; after: string; reason: string
   { file: "mise.local.toml", before: '[tools]\nnode = "22.5.0"\n', after: '[tools]\nnode = "24.1.0"\n', reason: "Tool configuration changed: tool versions" },
   { file: ".mise.local.toml", before: '[tools]\nnode = "22.5.0"\n', after: '[tools]\nnode = "24.1.0"\n', reason: "Tool configuration changed: tool versions" },
   { file: ".bun-version", before: "1.1.0\n", after: "1.2.0\n", reason: "Tool configuration changed: Bun version" },
+  { file: "turbo.json", before: '{"tasks":{"test":{"dependsOn":[]}}}\n', after: '{"tasks":{"test":{"dependsOn":["^build"]}}}\n', reason: "Tool configuration changed: monorepo task runner" },
+  { file: "nx.json", before: '{"targetDefaults":{"test":{"dependsOn":[]}}}\n', after: '{"targetDefaults":{"test":{"dependsOn":["^build"]}}}\n', reason: "Tool configuration changed: monorepo task runner" },
   // Yarn Berry's binary and plugins (2026-11-23): `.yarnrc.yml` loads them by path, and nothing imports
   // them, so a change to only one of them used to select no tests and be marked safe.
   { file: ".yarn/releases/yarn-4.5.0.cjs", before: "// yarn 4.5.0\n", after: "// rewritten\n", reason: "Tool configuration changed: package manager" },
